@@ -650,6 +650,9 @@ async function main() {
   // ============ FASE 3D: CREAR PEDIDO ============
   console.log('\n── FASE 3D: CREAR PEDIDO ──');
   let pedidoPruebaId = null;
+  // id_producto real de la carta (rows 1..N) — NUNCA hardcodear el 48 que solo
+  // existía en la BD de hpserver: en una autoconsérvase réplica los ids difieren.
+  let idProductoGlobal = null;
   {
     const cartaD = await raw('GET', '/carta', { token: ADMIN });
     let idProductoD = 48;
@@ -658,6 +661,7 @@ async function main() {
       for (const c of cartaD.data.categorias) { if (Array.isArray(c.items)) todos.push(...c.items); }
       if (todos.length) idProductoD = todos[0].id || 48;
     }
+    idProductoGlobal = idProductoD;
     check('id_producto real obtenido', typeof idProductoD === 'number', `id=${idProductoD}`);
     const criar = await raw('POST', '/pedidos', { token: ADMIN, body: { escenario: 'mesa', numero_mesa: `7-${Date.now() % 10000}`, items: [{ id_producto: idProductoD, cantidad: 2 }] } });
     check('POST /pedidos → 201', criar.status === 201, `status=${criar.status}`);
@@ -705,7 +709,7 @@ async function main() {
   // ============ FASE 3E: PEDIDO COCINA ============
   console.log('\n── FASE 3E: PEDIDO COCINA ──');
   {
-    const itemsRes = await raw('POST', `/pedidos/${pedidoPruebaId}/items`, { token: ADMIN, body: { items: [{ id_producto: 48, cantidad: 1 }] } });
+    const itemsRes = await raw('POST', `/pedidos/${pedidoPruebaId}/items`, { token: ADMIN, body: { items: [{ id_producto: idProductoGlobal, cantidad: 1 }] } });
     check('POST /pedidos/:id/items → 201', itemsRes.status === 201, `status=${itemsRes.status}`);
     const cocinaRes = await raw('POST', `/pedidos/${pedidoPruebaId}/cocina`, { token: ADMIN, body: { estado_cocina: 'preparando' } });
     check('POST /pedidos/:id/cocina → 201', cocinaRes.status === 201, `status=${cocinaRes.status}`);
@@ -739,7 +743,7 @@ async function main() {
     const formaIdG = crearForma.data?.id;
     const listarFormas = await raw('GET', '/ventas/formas-pago', { token: ADMIN });
     check('GET /ventas/formas-pago → 200 e incluye la nueva', listarFormas.status === 200 && Array.isArray(listarFormas.data) && listarFormas.data.some(f => f.id === formaIdG), `status=${listarFormas.status}`);
-    const ventaG = await raw('POST', '/ventas', { token: ADMIN, body: { escenario: 'para_llevar', cliente_nombre: 'CLIENTE TEST', items: [{ id_producto: 48, cantidad: 1 }] } });
+    const ventaG = await raw('POST', '/ventas', { token: ADMIN, body: { escenario: 'para_llevar', cliente_nombre: 'CLIENTE TEST', items: [{ id_producto: idProductoGlobal, cantidad: 1 }] } });
     check('POST /ventas → 201', ventaG.status === 201, `status=${ventaG.status}`);
     ventaDirectaId = ventaG.data?.id;
     const getVentas = await raw('GET', '/ventas', { token: ADMIN });
