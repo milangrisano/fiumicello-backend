@@ -990,6 +990,45 @@ async function main() {
     // (sintaxis Postgres con USING, NO "DELETE FROM vi FROM ... JOIN" que es MySQL y falla en silencio dentro del psql try/catch)
     psql(`DELETE FROM venta_items vi USING ventas v WHERE vi.id_venta = v.id AND v.cliente_nombre LIKE 'CLIENTE ENTREGA%'; DELETE FROM ventas WHERE cliente_nombre LIKE 'CLIENTE ENTREGA%';`);
   }
+  // ==== REGRESIÓN 0.18.10: DIVISIÓN DE CUENTA (pagos parciales por medio) ====
+  console.log('\n── DIVISIÓN DE CUENTA (pagos parciales) ──');
+  {
+    const cartaS = await raw('GET', '/carta', { token: ADMIN });
+    let idProdS = 1;
+    if (cartaS.status === 200 && cartaS.data?.categorias) {
+      const todos = [];
+      for (const c of cartaS.data.categorias) { if (Array.isArray(c.items)) todos.push(...c.items); }
+      if (todos.length) idProdS = todos[0].id || 1;
+    }
+    // 2 partes de medios distintos que suman el total del pedido.
+    const formasS = await raw('GET', '/ventas/formas-pago', { token: ADMIN });
+    const activasS = Array.isArray(formasS.data) ? formasS.data.filter(f => f.activo === true) : [];
+    const fp1 = activasS[0]?.id ?? null;
+    const fp2 = activasS[1]?.id ?? null;
+    const crearS = await raw('POST', '/pedidos', { token: ADMIN, body: { escenario: 'mesa', numero_mesa: `DIV-${Date.now() % 100000}`, items: [{ id_producto: idProdS, cantidad: 2 }] } });
+    check('Dividir: POST /pedidos (mesa) → 201', crearS.status === 201, `status=${crearS.status}`);
+    const pedSId = crearS.data?.id;
+    check('Dividir: pedido con id', !!pedSId, `id=${pedSId}`);
+    if (pedSId) {
+      const totalS = Number(crearS.data?.total ?? 0);
+      const mitad = Math.round((totalS / 2) * 100) / 100;
+      const cobrarS = await raw('POST', `/pedidos/${pedSId}/cobrar`, { token: ADMIN, body: { pagos: [{ monto: mitad, id_forma_pago: fp1 }, { monto: totalS - mitad, id_forma_pago: fp2 }] } });
+      check('Dividir: cobrar con pagos[] de 2 medios → 201', cobrarS.status === 201, `status=${cobrarS.status}`);
+      // La venta se creó con el total completo y las 2 filas de pago por medio.
+      const ventaS = psql(`SELECT id FROM ventas WHERE numero_mesa IN (SELECT numero_mesa FROM pedidos WHERE id=${pedSId});`);
+      check('Dividir: venta creada', !!ventaS, `venta=${ventaS}`);
+      const filasS = psql(`SELECT count(*) FROM pagos_pedido WHERE id_pedido=${pedSId};`);
+      check('Dividir: 2 filas en pagos_pedido', Number(filasS) === 2, `filas=${filasS}`);
+      const montoS = psql(`SELECT COALESCE(SUM(monto),0) FROM pagos_pedido WHERE id_pedido=${pedSId};`);
+      check('Dividir: suma de partes = total del pedido', Math.abs(Number(montoS) - totalS) <= 0.01, `suma=${montoS} total=${totalS}`);
+      // Suma incorrecta → 400 (validación del backend).
+      const malS = await raw('POST', `/pedidos/${pedSId}/cobrar`, { token: ADMIN, body: { pagos: [{ monto: 1, id_forma_pago: fp1 }] } });
+      check('Dividir: suma de partes != total → 400', malS.status === 400, `status=${malS.status}`);
+      psql(`DELETE FROM pedido_items WHERE id_pedido=${pedSId}; DELETE FROM pedidos WHERE id=${pedSId};`);
+      psql(`DELETE FROM pagos_pedido WHERE id_pedido=${pedSId};`);
+    }
+  }
+  // ==== FIN REGRESIÓN 0.18.10 ====
   // ==== FIN BLOQUE ESCANEO-OCR-COCINA ====
 
   // ============ NEGOCIO A: ANULACIÓN DE PEDIDOS ============

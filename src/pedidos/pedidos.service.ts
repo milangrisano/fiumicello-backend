@@ -15,6 +15,7 @@ import { FormaPago } from '../entities/forma-pago.entity';
 import { Venta } from '../entities/venta.entity';
 import { VentaItem } from '../entities/venta-item.entity';
 import { Usuario } from '../entities/usuario.entity';
+import { PagoPedido } from '../entities/pago-pedido.entity';
 import * as bcrypt from 'bcrypt';
 import { TurnosCajaService } from '../turnos-caja/turnos-caja.service';
 import { nowLocalISO } from '../common/date-utils';
@@ -54,11 +55,13 @@ export class PedidosService {
     private readonly tamaniosRepo: Repository<CartaItemTamano>,
     @InjectRepository(Usuario)
     private readonly usuarios: Repository<Usuario>,
+    @InjectRepository(PagoPedido)
+    private readonly pagosPedido: Repository<PagoPedido>,
     private readonly dataSource: DataSource,
     private readonly turnosCaja: TurnosCajaService,
     private readonly realtime: RealtimeGateway,
     private readonly correlativo: CorrelativoService,
-    ) {}
+  ) {}
 
   private async precio(prod: ItemCarta, tamanio?: string | null): Promise<number> {
     const t = (tamanio || '').trim();
@@ -213,8 +216,13 @@ export class PedidosService {
   }
 
   /** Charge the order (mesa -> facturada; para_llevar/domicilio -> pagada_pendiente)
-   *  AND register the sale (Venta + VentaItems) for accounting summaries. */
-  async cobrar(id: number, idFormaPago?: number | null) {
+   *  AND register the sale (Venta + VentaItems) for accounting summaries.
+   *  Supports split payments via optional `pagos` array. */
+  async cobrar(
+    id: number,
+    idFormaPago?: number | null,
+    pagos?: { monto: number; id_forma_pago?: number | null }[],
+  ) {
     const p = await this.pedidos.findOneBy({ id });
     if (!p) throw new NotFoundException('Pedido no encontrado.');
     if (p.estado !== 'abierta') {
@@ -225,23 +233,51 @@ export class PedidosService {
     if (!turno) {
       throw new BadRequestException('Debe abrir la caja (turno) antes de cobrar.');
     }
+
+    // Validate split payments if provided
     let formaPagoNombre: string | null = null;
-    if (idFormaPago) {
-      const fp = await this.formasPago.findOneBy({ id: idFormaPago });
-      if (fp) formaPagoNombre = fp.nombre;
+    let firstPagoFormaPagoId: number | null = null;
+    let firstPagoFormaPagoNombre: string | null = null;
+
+    if (pagos && pagos.length > 0) {
+      // Sum of parts must match order total (±0.01)
+      const sumaPartes = pagos.reduce((acc, cur) => acc + Number(cur.monto || 0), 0);
+      if (Math.abs(sumaPartes - Number(p.total)) > 0.01) {
+        throw new BadRequestException(
+          'La suma de las partes no coincide con el total del pedido.',
+        );
+      }
+      // Resolve forma_pago_nombre for the first part (used as snapshot on Venta)
+      if (pagos[0].id_forma_pago) {
+        const fp = await this.formasPago.findOneBy({ id: pagos[0].id_forma_pago });
+        if (fp) firstPagoFormaPagoNombre = fp.nombre;
+      }
+      firstPagoFormaPagoId = pagos[0].id_forma_pago || null;
+    } else {
+      // Legacy single payment method
+      if (idFormaPago) {
+        const fp = await this.formasPago.findOneBy({ id: idFormaPago });
+        if (fp) formaPagoNombre = fp.nombre;
+      }
+      firstPagoFormaPagoId = idFormaPago || null;
+      firstPagoFormaPagoNombre = formaPagoNombre;
     }
-    p.id_forma_pago = idFormaPago || null;
-    p.forma_pago_nombre = formaPagoNombre;
+
+    p.id_forma_pago = firstPagoFormaPagoId;
+    p.forma_pago_nombre = firstPagoFormaPagoNombre;
     p.numero_factura = await this.siguienteNumeroFactura();
     if (p.escenario === 'mesa') {
       p.estado = 'facturada';
     } else {
       p.estado = 'pagada_pendiente';
     }
+
     // Registrar la venta (para los resúmenes contables) con sus ítems.
     await this.dataSource.transaction(async (em) => {
       const ventaRepo = em.getRepository(Venta);
       const ventaItemRepo = em.getRepository(VentaItem);
+      const pagoPedidoRepo = em.getRepository(PagoPedido);
+
       const v = ventaRepo.create({
         numero_factura: p.numero_factura!,
         escenario: p.escenario,
@@ -257,6 +293,7 @@ export class PedidosService {
         id_turno: turno.id,
       });
       await ventaRepo.save(v);
+
       const items = await em.getRepository(PedidoItem).find({ where: { id_pedido: id } });
       for (const it of items) {
         await ventaItemRepo.save(
@@ -273,7 +310,30 @@ export class PedidosService {
           }),
         );
       }
+
+      // Create PagoPedido rows for each split payment part
+      if (pagos && pagos.length > 0) {
+        const fecha = nowLocalISO();
+        for (const parte of pagos) {
+          let nombreFormaPago: string | null = null;
+          if (parte.id_forma_pago) {
+            const fp = await this.formasPago.findOneBy({ id: parte.id_forma_pago });
+            if (fp) nombreFormaPago = fp.nombre;
+          }
+          await pagoPedidoRepo.save(
+            pagoPedidoRepo.create({
+              id_pedido: p.id,
+              id_venta: v.id,
+              monto: Number(parte.monto),
+              id_forma_pago: parte.id_forma_pago || null,
+              forma_pago_nombre: nombreFormaPago,
+              fecha,
+            }),
+          );
+        }
+      }
     });
+
     await this.pedidos.save(p);
     // Tiempo real: al cobrar, los demás terminales refrescan "para llevar" y
     // "domicilios" al instante (la comanda pasa a pagada_pendiente).

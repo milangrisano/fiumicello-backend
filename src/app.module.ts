@@ -18,6 +18,7 @@ import { PedidoItem } from './entities/pedido-item.entity';
 import { TurnoCaja } from './entities/turno-caja.entity';
 import { MovimientoCaja } from './entities/movimiento-caja.entity';
 import { PagoPropina } from './entities/pago-propina.entity';
+import { PagoPedido } from './entities/pago-pedido.entity';
 import { RefreshToken } from './entities/refresh-token.entity';
 import { HealthController } from './health.controller';
 import { FacturasModule } from './facturas/facturas.module';
@@ -68,7 +69,7 @@ import { PermisosGuard } from './auth/permisos.guard';
       entities: [
         Factura, FacturaItem, ComprobantePago, Usuario, Rol,
         CategoriaCarta, ItemCarta, CartaItemTamano, Venta, VentaItem, FormaPago,
-        Pedido, PedidoItem, TurnoCaja, MovimientoCaja, PagoPropina,
+        Pedido, PedidoItem, TurnoCaja, MovimientoCaja, PagoPropina, PagoPedido,
         RefreshToken,
       ],
       synchronize: true,

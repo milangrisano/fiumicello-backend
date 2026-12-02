@@ -4,6 +4,7 @@ import { Repository, Like } from 'typeorm';
 import { TurnoCaja } from '../entities/turno-caja.entity';
 import { MovimientoCaja } from '../entities/movimiento-caja.entity';
 import { Venta } from '../entities/venta.entity';
+import { PagoPedido } from '../entities/pago-pedido.entity';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { nowLocalISO, hoyLocal, nowLocalDate } from '../common/date-utils';
 
@@ -28,6 +29,7 @@ export class TurnosCajaService {
     @InjectRepository(TurnoCaja) private turnos: Repository<TurnoCaja>,
     @InjectRepository(MovimientoCaja) private movs: Repository<MovimientoCaja>,
     @InjectRepository(Venta) private ventas: Repository<Venta>,
+    @InjectRepository(PagoPedido) private pagosPedido: Repository<PagoPedido>,
     private readonly realtime: RealtimeGateway,
   ) {}
 
@@ -67,11 +69,25 @@ export class TurnosCajaService {
     const porMedioMap = new Map<string, number>();
     let ventasEfectivo = 0;
     for (const v of ventasTurno) {
-      const medio = v.forma_pago_nombre || 'Sin medio';
-      if (medio.toLowerCase() === 'pendiente') continue; // excluido
-      const total = Number(v.total ?? 0);
-      porMedioMap.set(medio, (porMedioMap.get(medio) || 0) + total);
-      if (medio.toLowerCase() === 'efectivo') ventasEfectivo += total;
+      // Check if this sale has split payments
+      const pagos = await this.pagosPedido.find({ where: { id_venta: v.id } });
+      if (pagos && pagos.length > 0) {
+        // Split payment: sum each part under its own forma_pago_nombre
+        for (const pago of pagos) {
+          const medio = pago.forma_pago_nombre || 'Sin medio';
+          if (medio.toLowerCase() === 'pendiente') continue; // excluded
+          const monto = Number(pago.monto ?? 0);
+          porMedioMap.set(medio, (porMedioMap.get(medio) || 0) + monto);
+          if (medio.toLowerCase() === 'efectivo') ventasEfectivo += monto;
+        }
+      } else {
+        // Legacy: entire sale under its forma_pago_nombre
+        const medio = v.forma_pago_nombre || 'Sin medio';
+        if (medio.toLowerCase() === 'pendiente') continue; // excluded
+        const total = Number(v.total ?? 0);
+        porMedioMap.set(medio, (porMedioMap.get(medio) || 0) + total);
+        if (medio.toLowerCase() === 'efectivo') ventasEfectivo += total;
+      }
     }
     const porMedio = [...porMedioMap.entries()].map(([medio, total]) => ({ medio, total }));
 

@@ -76,7 +76,7 @@ export class PedidosController {
   @Post(':id/cobrar')
   @RequirePermiso(PERMISSIONS.ventas_crear)
   cobrar(@Param('id', ParseIntPipe) id: number, @Body() body: CobrarPedidoDto) {
-    return this.pedidos.cobrar(id, body.id_forma_pago);
+    return this.pedidos.cobrar(id, body.id_forma_pago, body.pagos);
   }
 
   @Post(':id/entregar')

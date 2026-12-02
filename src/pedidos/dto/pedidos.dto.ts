@@ -70,10 +70,26 @@ export class CambiarEstadoCocinaDto {
   estado_cocina: string;
 }
 
+export class PagoParteDto {
+  @IsNumber()
+  @Min(0.01)
+  monto: number;
+
+  @IsOptional()
+  @IsInt()
+  id_forma_pago?: number | null;
+}
+
 export class CobrarPedidoDto {
   @IsOptional()
   @IsInt()
   id_forma_pago?: number | null;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PagoParteDto)
+  pagos?: PagoParteDto[];
 }
 
 export class SolicitarAnulacionDto {
