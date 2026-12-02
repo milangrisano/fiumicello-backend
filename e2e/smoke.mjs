@@ -1021,9 +1021,14 @@ async function main() {
       check('Dividir: 2 filas en pagos_pedido', Number(filasS) === 2, `filas=${filasS}`);
       const montoS = psql(`SELECT COALESCE(SUM(monto),0) FROM pagos_pedido WHERE id_pedido=${pedSId};`);
       check('Dividir: suma de partes = total del pedido', Math.abs(Number(montoS) - totalS) <= 0.01, `suma=${montoS} total=${totalS}`);
-      // Suma incorrecta → 400 (validación del backend).
-      const malS = await raw('POST', `/pedidos/${pedSId}/cobrar`, { token: ADMIN, body: { pagos: [{ monto: 1, id_forma_pago: fp1 }] } });
+      // Suma incorrecta → 400 (validación del backend). El pedido ya cobrado
+      // responde 403 ('ya no está abierto') ANTES de validar la suma, así que
+      // se crea un pedido NUEVO abierto para probar la regla de suma.
+      const crearBad = await raw('POST', '/pedidos', { token: ADMIN, body: { escenario: 'mesa', numero_mesa: `DIVBAD-${Date.now() % 100000}`, items: [{ id_producto: idProdS, cantidad: 1 }] } });
+      const pedBadId = crearBad.data?.id;
+      const malS = pedBadId ? await raw('POST', `/pedidos/${pedBadId}/cobrar`, { token: ADMIN, body: { pagos: [{ monto: 1, id_forma_pago: fp1 }] } }) : { status: 0 };
       check('Dividir: suma de partes != total → 400', malS.status === 400, `status=${malS.status}`);
+      if (pedBadId) { psql(`DELETE FROM pedido_items WHERE id_pedido=${pedBadId}; DELETE FROM pedidos WHERE id=${pedBadId};`); }
       psql(`DELETE FROM pedido_items WHERE id_pedido=${pedSId}; DELETE FROM pedidos WHERE id=${pedSId};`);
       psql(`DELETE FROM pagos_pedido WHERE id_pedido=${pedSId};`);
     }
