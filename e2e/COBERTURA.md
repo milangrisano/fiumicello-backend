@@ -5,7 +5,7 @@ Mapa de qué verifica `smoke.mjs` hoy. **Este archivo debe reflejar SIEMPRE el
 checks (Regla de ORO). Si ves "falta X" aquí y la suite ya lo cubre, es un
 error de desactualización: corregirlo.
 
-**Estado actual: 320 checks** (última corrida: 320/320 ✅).
+**Estado actual: 322 checks** (última corrida: 322/322 ✅).
 
 La suite golpea el stack real `:test` por nginx (http://frontend/api →
 backend), crea usuarios/ventas/pedidos temporales y los limpia al final. Sin
@@ -48,6 +48,7 @@ Exit 0 = todo pasa. Exit 1 = fallos (los lista).
 | Qué verifica |
 |---|
 | POST /facturas válido → 201 (proveedor, fecha, numero, total, items) |
+| POST /facturas SIN items → 400; items vacío → 400 (REGRESIÓN 0.18.11 — regla: no existe factura sin producto) |
 | GET /facturas (filtros) → 200 lista; GET :id con items |
 | POST duplicado (mismo numero+fecha) → 409 ya_existia |
 | PUT /facturas/:id → 200 edita |
