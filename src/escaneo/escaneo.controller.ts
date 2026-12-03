@@ -173,6 +173,17 @@ export class EscaneoController {
     }
     if (!tipo) throw new BadRequestException('No se pudo determinar el tipo de documento. Escanea de nuevo o revisa la foto.');
 
+    // Regla de negocio (Enrique): NO existe factura sin producto — toda factura
+    // tiene >= 1 ítem. Si el OCR no extrajo ítems de una factura, NO guardar:
+    // informar el fallo y pedir reenviar con mejor definición (antes de copiar
+    // el archivo al destino, para no dejar huérfanos).
+    if (tipo === 'factura' && !(itemsMap?.length)) {
+      fs.rmSync(tmpFinal, { force: true });
+      throw new BadRequestException(
+        'No se pudieron extraer los productos de la factura (falló la lectura). Reenvía la imagen en mejor definición o verifica que sea una factura legible.',
+      );
+    }
+
     // Construir el nombre estructurado: AAAAMMDD_REF_PROVEEDOR.jpg
     let aaammdd = String(fecha || '').replace(/[^0-9]/g, '');
     if (aaammdd.length !== 8 && aaammdd.length >= 4) aaammdd = `${aaammdd}0000`.slice(0, 8);
@@ -207,7 +218,7 @@ export class EscaneoController {
           numero_factura: referencia || undefined,
           total_con_impuestos: total ?? undefined,
           archivo,
-          items: itemsMap?.length ? itemsMap : undefined,
+          items: itemsMap ?? [],
         });
       } else {
         creado = await this.comprobantes.create({

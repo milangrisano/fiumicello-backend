@@ -1,4 +1,5 @@
 import {
+  ArrayNotEmpty,
   IsArray,
   IsNumber,
   IsOptional,
@@ -36,8 +37,11 @@ export class CreateFacturaDto {
   @IsOptional() @IsString() archivo?: string;
   @IsOptional() @IsString() nota?: string;
 
-  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => CreateFacturaItemDto)
-  items?: CreateFacturaItemDto[];
+  // Regla de negocio (Enrique): NO existe factura sin producto — toda factura
+  // tiene >= 1 ítem. Si el OCR/escaneo no logra extraer ítems, NO crear la
+  // factura (pedir reenvío con mejor definición) en lugar de guardarla vacía.
+  @IsArray() @ArrayNotEmpty() @ValidateNested({ each: true }) @Type(() => CreateFacturaItemDto)
+  items: CreateFacturaItemDto[];
 }
 
 export class UpdateFacturaDto {
@@ -55,6 +59,8 @@ export class UpdateFacturaDto {
   @IsOptional() @IsString() archivo?: string;
   @IsOptional() @IsString() nota?: string;
 
-  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => CreateFacturaItemDto)
+  // UPDATE: items opcional (se puede editar solo la cabecera), pero si viene,
+  // no puede ser vacío (misma regla: factura sin ítems no existe).
+  @IsOptional() @IsArray() @ArrayNotEmpty() @ValidateNested({ each: true }) @Type(() => CreateFacturaItemDto)
   items?: CreateFacturaItemDto[];
 }

@@ -151,8 +151,14 @@ async function main() {
   check('POST /caja/abrir + campo extra → 400', caja.status === 400, `status=${caja.status}`);
   const venta = await raw('POST', '/ventas', { token: ADMIN, body: { escenario: 'mesa', items: [{ id_producto: 1, cantidad: 1, zz: 1 }] } });
   check('POST /ventas item + campo extra → 400', venta.status === 400, `status=${venta.status}`);
-  const fact = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'X', total_con_impuestos: 1, extra: 'y' } });
+  const fact = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'X', total_con_impuestos: 1, extra: 'y', items: [{ descripcion: 'A', total: 1 }] } });
   check('POST /facturas + campo extra → 400', fact.status === 400, `status=${fact.status}`);
+  // REGRESIÓN 0.18.11: regla de negocio — NO existe factura sin producto.
+  // POST /facturas SIN items (o con items vacío) debe dar 400 con mensaje claro.
+  const factSinItems = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'X', total_con_impuestos: 1 } });
+  check('POST /facturas sin items → 400 (regla no-factura-sin-producto)', factSinItems.status === 400, `status=${factSinItems.status}`);
+  const factItemsVacio = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'X', total_con_impuestos: 1, items: [] } });
+  check('POST /facturas items vacío → 400', factItemsVacio.status === 400, `status=${factItemsVacio.status}`);
   const rol = await raw('POST', '/auth/roles', { token: ADMIN, body: { nombre: 'R', permisos: 'no-array' } });
   check('POST roles permisos no-array → 400', rol.status === 400, `status=${rol.status}`);
 
@@ -498,7 +504,7 @@ async function main() {
   {
     const ts2b = Date.now();
     const numFact2b = `FV-SMOKE-${ts2b}`;
-    const create2b = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'SMOKE', numero_factura: numFact2b, total_con_impuestos: 100 } });
+    const create2b = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'SMOKE', numero_factura: numFact2b, total_con_impuestos: 100, items: [{ descripcion: 'Item B', cantidad: 1, precio_unitario: 100, total: 100 }] } });
     check('POST /facturas → 201 y captura id', create2b.status === 201, `status=${create2b.status}`);
     const testFacturaId = create2b.data?.id;
 
@@ -523,8 +529,8 @@ async function main() {
     const ts2c = Date.now();
     const numFact2c = `FV-DUP-${ts2c}`;
     const fecha2c = '2026-11-16';
-    const dupBody1 = { numero_factura: numFact2c, fecha: fecha2c, proveedor: 'SMOKE', total_con_impuestos: 100 };
-    const dupBody2 = { numero_factura: numFact2c, fecha: fecha2c, proveedor: 'SMOKE', total_con_impuestos: 200 };
+    const dupBody1 = { numero_factura: numFact2c, fecha: fecha2c, proveedor: 'SMOKE', total_con_impuestos: 100, items: [{ descripcion: 'Item C', cantidad: 1, precio_unitario: 100, total: 100 }] };
+    const dupBody2 = { numero_factura: numFact2c, fecha: fecha2c, proveedor: 'SMOKE', total_con_impuestos: 200, items: [{ descripcion: 'Item C2', cantidad: 1, precio_unitario: 200, total: 200 }] };
     const crear2c = await raw('POST', '/facturas', { token: ADMIN, body: dupBody1 });
     check('POST /facturas → 201 (primera)', crear2c.status === 201, `status=${crear2c.status}`);
     const dup2c = await raw('POST', '/facturas', { token: ADMIN, body: dupBody2 });
@@ -539,7 +545,7 @@ async function main() {
   {
     const ts2d = Date.now();
     const numFact2d = `FV-EDIT-${ts2d}`;
-    const crear2d = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'SMOKE', numero_factura: numFact2d, total_con_impuestos: 100 } });
+    const crear2d = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'SMOKE', numero_factura: numFact2d, total_con_impuestos: 100, items: [{ descripcion: 'Item D', cantidad: 1, precio_unitario: 100, total: 100 }] } });
     check('POST /facturas → 201 capture id', crear2d.status === 201, `status=${crear2d.status}`);
     const id2d = crear2d.data?.id;
     const put2d = await raw('PUT', `/facturas/${id2d}`, { token: ADMIN, body: { concepto: 'editado', total_con_impuestos: 99999 } });
@@ -554,7 +560,7 @@ async function main() {
   {
     const ts2e = Date.now();
     const numFact2e = `FV-SOFT-${ts2e}`;
-    const crear2e = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'SMOKE', numero_factura: numFact2e, total_con_impuestos: 100 } });
+    const crear2e = await raw('POST', '/facturas', { token: ADMIN, body: { proveedor: 'SMOKE', numero_factura: numFact2e, total_con_impuestos: 100, items: [{ descripcion: 'Item E', cantidad: 1, precio_unitario: 100, total: 100 }] } });
     check('POST /facturas → 201', crear2e.status === 201, `status=${crear2e.status}`);
     const id2e = crear2e.data?.id;
     const listPre = await raw('GET', '/facturas', { token: ADMIN });

@@ -196,6 +196,21 @@ export class OcrController {
       };
     }
 
+    // ── CAPA 4: regla de negocio — NO existe factura sin ítems (Enrique) ──
+    // Si el OCR no extrajo NI UN ítem de una factura, no se puede crear la
+    // factura (una factura sin producto no tiene sentido real). Se informa el
+    // fallo y se pide reenviar con mejor definición; NO se guarda incompleta.
+    if (resultado.tipo === 'factura' && !(resultado.items?.length)) {
+      fs.rmSync(path.join(IMAGENES_DIR, archivoGuardado), { force: true });
+      this.logger.warn(
+        `OCR sin ítems en factura: ${file.originalname} → no se creó (regla: factura siempre tiene >= 1 ítem)`);
+      return {
+        ok: false,
+        error:
+          'No se pudieron extraer los productos de la factura (falló la lectura). Reenvía la imagen en mejor definición o verifica que sea una factura legible.',
+      };
+    }
+
     // Crear el registro automáticamente con los datos leídos.
     let creado: any = null;
     let yaExistia = false;
@@ -237,7 +252,7 @@ export class OcrController {
                   iva: it.iva,
                   total: it.total,
                 }))
-              : undefined,
+              : [],
           });
           mensaje = 'Factura creada';
         }
