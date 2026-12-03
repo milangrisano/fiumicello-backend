@@ -1113,7 +1113,9 @@ async function main() {
       if (ventaM) {
         // El contable() filtra por fecha >= desde (substr fecha 1-10): la venta
         // se creó hoy (fecha Bogotá). Consultar el rango de hoy para encontrarla.
-        const rcM = await raw('GET', `/resumenes/contable?desde=${fechaHoy}T00:00:00.000Z&hasta=${fechaHoy}T23:59:59.999Z`, { token: ADMIN });
+        // OJO: para periodo=rango el service espera desde/hasta como YYYY-MM-DD
+        // (hace new Date(`${desde}T00:00:00`)); NO acepta ISO completo.
+        const rcM = await raw('GET', `/resumenes/contable?periodo=rango&desde=${fechaHoy}&hasta=${fechaHoy}`, { token: ADMIN });
         check('MedioPago: GET /resumenes/contable → 200', rcM.status === 200, `status=${rcM.status}`);
         const porMedioM = Array.isArray(rcM.data?.ventas_por_medio) ? rcM.data.ventas_por_medio : [];
         const detalleM = Array.isArray(rcM.data?.ventas_detalle) ? rcM.data.ventas_detalle : [];
@@ -1122,9 +1124,13 @@ async function main() {
         const nombreEnDesglose = (nombre) => porMedioM.some((m) => String(m.medio || '').toLowerCase() === String(nombre || '').toLowerCase() && Number(m.total || 0) > 0);
         check('MedioPago: medio 1 en ventas_por_medio', nombreEnDesglose(mNombre1), `medios=${JSON.stringify(porMedioM.map(m => m.medio))}`);
         check('MedioPago: medio 2 en ventas_por_medio', nombreEnDesglose(mNombre2), `medios=${JSON.stringify(porMedioM.map(m => m.medio))}`);
-        // Suma del desglose = total de la venta (±0.01).
+        // Suma del desglose = monto total de ventas del período (ventas.monto),
+        // NO el total de esta venta aislada (el período puede tener otras ventas
+        // de la suite). Cada venta no anulada del período contribuye su total
+        // al desglose por medio.
         const sumaMedios = porMedioM.reduce((s, m) => s + Number(m.total || 0), 0);
-        check('MedioPago: suma desglose ≈ total venta', Math.abs(sumaMedios - totalM) <= 0.01, `suma=${sumaMedios} total=${totalM}`);
+        const montoContable = Number(rcM.data?.ventas?.monto ?? 0);
+        check('MedioPago: suma desglose ≈ monto ventas período', Math.abs(sumaMedios - montoContable) <= 0.01, `suma=${sumaMedios} monto=${montoContable}`);
         // El detalle por venta incluye la venta creada con sus medio(s).
         const ventaEnDetalle = detalleM.some((v) => Number(v?.id) === Number(ventaM));
         check('MedioPago: venta en ventas_detalle', ventaEnDetalle, `ids=${JSON.stringify(detalleM.map(v => v?.id))}`);
