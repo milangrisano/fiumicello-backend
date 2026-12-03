@@ -1,105 +1,124 @@
 # Cobertura de la suite e2e — Fiumicello
 
-Mapa de qué verifica `smoke.mjs` hoy y qué falta para cubrir la app al 100%.
-Objetivo: que ENTES de cada bump/deploy la suite recorra toda la API en UNA
-corrida (sin datos sucios permanentes: los usuarios temporales se borran).
+Mapa de qué verifica `smoke.mjs` hoy. **Este archivo debe reflejar SIEMPRE el
+100% de la cobertura real** — actualizarlo en la misma tanda en que se añaden
+checks (Regla de ORO). Si ves "falta X" aquí y la suite ya lo cubre, es un
+error de desactualización: corregirlo.
 
-## Estado actual: 140 checks (seguridad/permisos/DTOs/email/auth/CRUD/caja/roles/calidad-OCR)
+**Estado actual: 320 checks** (última corrida: 320/320 ✅).
 
-Total endpoints en la app: **88** (13 módulos). Fases cubiertas: 0 (seguridad/
-permisos/DTOs/OCR/usuarios), 1 (auth completo + tokens de servicio), 2
-(facturas/comprobantes CRUD+dedup+soft-delete), 3 (caja/pedidos/ventas),
-4 (resúmenes/gastos/roles/carta), 5A (calidad OCR blur — Capa 1: 7 casos
-calibrados con `decidirCalidad()` del módulo compilado + integración real
-subiendo una imagen borrosa con token de servicio). Falta: escaneo y permisos
-finos (resto de Fase 5).
+La suite golpea el stack real `:test` por nginx (http://frontend/api →
+backend), crea usuarios/ventas/pedidos temporales y los limpia al final. Sin
+intervención humana: al final "x/y PASSED" + exit code.
 
----
-
-## Mapa por módulo — cobertura hoy vs pendiente
-
-### ✅ YA CUBIERTOS (seguridad / auth / validación)
-| Módulo | Qué verifica | Checks |
-|---|---|---|
-| auth/login | login OK, clave mala→401, DTO campo extra→400 | 3 |
-| públicas | /health, /carta sin token→200 | 2 |
-| permisos | deny 403 sin token, superadmin bypass, cocinero deny facturas, cocina:ver | 4 |
-| DTOs | caja, ventas(item), facturas, roles → 400 campo extra | 4 |
-| seguridad /archivos | 401 sin token; Swagger 401/200 | 3 |
-| OCR | 403 sin token, 403 JWT humano (blindaje) | 2 |
-| usuarios | desactivar→login 401, reactivar→login 200 | 4 |
-| **total** | | **22** |
-
-### 🟠 CUBIERTOS PARCIALMENTE (falta el flujo de negocio)
-| Módulo | Cubierto | Falta |
-|---|---|---|
-| **auth** | login, estado | register→verify→aprobado completo; refresh+logout rotación cookie; forgot/reset-password; cambiar-contraseña; tokens de servicio (generar/revocar) |
-| **facturas** | DTO 400 | POST válido→201; GET listar/obtener/items; dedup→409; PUT editar; soft-delete→excluida |
-| **carta** | GET público 200 | crear/editar categoría+item; toggle activo; admin (solo con carta:editar) |
-
-### 🔴 SIN CUBRIR (flujos funcionales de negocio)
-| Módulo | Endpoints | Qué verificar |
-|---|---|---|
-| **comprobantes** | 5 | POST válido→201; GET; PUT; DELETE soft; dedup referencia+total→409 |
-| **ventas** | 9 | POST venta→201 (escenarios mesa/para_llevar/domicilio); formas-pago CRUD; GET; anulación |
-| **pedidos** | 10 | POST comanda→201; add items; cambiar estado cocina (cocinero); cobrar→crea venta; solicitar/anular (password aprobador); GET cola/listar |
-| **turnos-caja** | 10 | abrir turno→201; GET activo; movimientos egreso/ingreso (autorización); arqueo; cerrar (valida faltante); propina pago/listar |
-| **resumenes** | 5 | GET contable/por-categoria/total/ultima-fecha; asignar/clasificar comprobante |
-| **gastos** | 3 | GET resumen/por-categoria/total (con resumenes:ver) |
-| **roles** | 6 | catálogo + catálogo-árbol (GUI); crear/actualizar/eliminar rol; mapear permisos |
-| **escaneo** | 2 | previsualizar (subir imagen>bbox); confirmar (guarda+crea registro) |
+## Cómo correr
+```
+cd /opt/data/proyectos/fiumicello/backend
+./e2e/run-smoke.sh          # usa fiumicello-backend (instala socket.io-client)
+```
+Exit 0 = todo pasa. Exit 1 = fallos (los lista).
 
 ---
 
-## Hoja de ruta propuesta (poco a poco, en orden de valor)
+## Mapa por módulo — cobertura REAL hoy
 
-Cada bloque se añade copiando el patrón de `raw()`/`psql()` ya existente, con
-su `check()`. Se valida en `:test` y se pasa 22→N antes de commit.
+### ✅ SEGURIDAD / AUTH / VALIDACIÓN (Fase 0 y SEGURIDAD AUTH+NEGOCIO)
+| Módulo | Qué verifica |
+|---|---|
+| auth/login | login OK, clave mala→401, DTO campo extra→400, rate-limit 429 con backoff |
+| públicas | /health, /carta sin token→200 |
+| permisos | deny 403 sin token, superadmin bypass, cocinero deny facturas, cocina:ver, mis-permisos |
+| DTOs | caja, ventas(item), facturas, roles → 400 campo extra (forbidNonWhitelisted) |
+| seguridad /archivos | 401 sin token; Swagger 401/200 |
+| OCR | 403 sin token, 403 JWT humano (blindaje) |
+| usuarios | desactivar→login 401, reactivar→login 200, pendientes, aprobar, asignar rol |
+| SEGURIDAD AUTH (Tanda 2) | 403 sin token en TODOS los endpoints protegidos (auth+negocio), públicos verificados, permisos por rol (cocinero), reglas sensibles: superadmin no creable/renombrable, roles base no eliminables, passwordActual 401, verify-code válido/incorrecto/expirado, revocación de token de servicio |
+| SEGURIDAD NEGOCIO | 403 sin token en facturas/comprobantes/ventas/pedidos/caja/resumenes/gastos/carta-admin; permisos finos por rol (cocinero sin carta:editar, sin ventas, sin resumenes, sin caja) |
 
-### Fase 1 — auth completo & estados (rápido, alto valor)
-- [ ] register→verify→estado pendiente→aprobar→login
-- [ ] refresh (cookie) y logout (revoca session) — devuelven access nuevo / 200
-- [ ] forgot-password → reset-password (con el token del correo)
-- [ ] cambiar-contraseña (auto-grant, cualquier aprobado)
-- [ ] tokens de servicio: generar (superadmin) → usar → revocar
+### ✅ AUTH COMPLETO (Fase 1)
+| Módulo | Qué verifica |
+|---|---|
+| FASE 1A | register→verify→estado pendiente→aprobar→login |
+| FASE 1B | refresh (cookie rotación) + logout (revoca session) |
+| FASE 1C | forgot-password → reset-password (con el token del correo) |
+| FASE 1D | cambiar-contraseña (auto-grant) |
+| FASE 1E | tokens de servicio: generar (superadmin) → usar → revocar → ya NO autentica |
 
-### Fase 2 — CRUD facturas & comprobantes (el core contable)
-- [ ] POST /facturas válido → 201 (proveedor, fecha, numero, total, items)
-- [ ] GET /facturas (con filtros) → 200 lista
-- [ ] POST duplicado (mismo numero+fecha) → 409 ya_existia
-- [ ] PUT /facturas/:id → 200 edita
-- [ ] DELETE → soft-delete: no aparece en GET, fila persiste
-- [ ] POST /comprobantes válido → 201; dedup → 409; PUT; soft-delete
+### ✅ FACTURAS (Fase 2A–2E)
+| Qué verifica |
+|---|
+| POST /facturas válido → 201 (proveedor, fecha, numero, total, items) |
+| GET /facturas (filtros) → 200 lista; GET :id con items |
+| POST duplicado (mismo numero+fecha) → 409 ya_existia |
+| PUT /facturas/:id → 200 edita |
+| DELETE → soft-delete: no aparece en GET, fila persiste |
 
-### Fase 3 — Caja & pedidos & ventas (el POS)
-- [ ] caja: abrir turno → GET activo → egreso/ingreso → arqueo → cerrar
-- [ ] pedidos: POST comanda → avanza cocina (cocinero) → cobrar → se crea venta
-- [ ] ventas: POST escenario → GET; formas-pago CRUD; anulación con permiso
+### ✅ COMPROBANTES (Fase 2F–2G)
+| Qué verifica |
+|---|
+| POST /comprobantes válido → 201 |
+| GET listar / GET :id |
+| Dedup referencia+total → 409 |
+| PUT editar |
+| DELETE soft-delete |
 
-### Fase 4 — Resúmenes, gastos, roles, carta admin
-- [ ] resumenes: GET por período devuelve totales+items+kpis
-- [ ] gastos: GET agregados (con resumenes:ver)
-- [ ] roles: catálogo-árbol devuelve el árbol de 3 niveles
-- [ ] carta admin: crear categoría+item → aparece en GET /carta público
+### ✅ CAJA / PEDIDOS / VENTAS (Fase 3 + NEGOCIO A/B + DIVISIÓN)
+| Módulo | Qué verifica |
+|---|---|
+| FASE 3A | abrir turno caja → 201; GET activo |
+| FASE 3B | movimientos caja: egreso/ingreso (con autorización de ingreso) |
+| FASE 3C | arqueo: incluye puedeCerrar, turno sigue abierto |
+| FASE 3D | crear pedido (mesa/para_llevar/domicilio) → 201; GET :id |
+| FASE 3D-BIS | subtotal item = precio_unitario × cantidad en TODOS los items; total = suma subtotales |
+| FASE 3E | pedido cocina: agregar items, cambiar estado cocina (preparando), GET cola |
+| FASE 3F | cobrar pedido → 201; pedido ya no abierta; se creó venta asociada |
+| FASE 3G | ventas directas + formas-pago CRUD (crear, listar, desactivar sin borrar, editar SOLO nombre con activo:null — REGRESIÓN 0.18.3) |
+| FASE 3H | cierre de turno; arqueo no cuadra (faltante) → bloqueo; cerrar con faltante → 4xx |
+| ANULACIÓN | solicitar-anulacion (cajero), motivo persistido, aprobar con password (aprobador), password inválida → 401, dup → 400, aprobar con cocinero → 403 |
+| VENTAS (NEGOCIO B) | POST venta → 201; GET :id; PATCH anular; anular dup; DELETE (solo superadmin), DELETE con cocinero → 403; formas-pago DELETE; propinas pago/listar |
+| **DIVISIÓN DE CUENTA (REGRESIÓN 0.18.10)** | cobrar con pagos[] de 2 medios → 201; venta creada; 2 filas en pagos_pedido; suma partes = total; suma != total → 400 (pedido nuevo abierto) |
+| ENTREGAR | crear para_llevar, cobrar, entregar → 201, estado final entregada; entregar YA entregado → 403 (REGRESIÓN 0.18.7) |
 
-### Fase 5 — Escaneo & permisos finos por rol
-- [ ] escaneo: previsualizar + confirmar (crea factura desde imagen)
-- [ ] usuario admin SIN un permiso → 403 (deny fino, no solo cocinero)
+### ✅ RESUMENES / GASTOS / ROLES / CARTA ADMIN (Fase 4 + NEGOCIO C)
+| Módulo | Qué verifica |
+|---|---|
+| FASE 4A | resumen contable devuelve totales/items/kpis |
+| FASE 4B | listado resumen |
+| FASE 4C | gastos: resumen / por-categoría / total (con resumenes:ver) |
+| FASE 4D | roles: catálogo + permisos |
+| FASE 4E | roles CRUD: crear/actualizar/eliminar; reglas sensibles (superadmin no creable/renombrable, roles base no eliminables) |
+| FASE 4F | carta admin: crear categoría+item → aparece en GET /carta público; toggle activo |
+| FASE 4G | resúmenes: asignar/clasificar comprobante |
+| NEGOCIO C | carta admin CRUD + toggle + resúmenes casos positivos |
+
+### ✅ ESCANEO (Fase 5A/5B + ESCANEO)
+| Qué verifica |
+|---|
+| FASE 5A | calidad OCR (blur / Capa 1) — casos calibrados con decidirCalidad() |
+| FASE 5B | funciones puras de resolución: decidirCalidad / esMejor / resolverArchivo (determinista, sin IA) |
+| ESCANEO | previsualizar (subir imagen + bbox) → validaciones; confirmar (guarda + crea registro) |
+
+### ✅ TIEMPO REAL / WEBSOCKET (Fase 6A)
+| Qué verifica |
+|---|
+| handshake /socket.io → 200 y NÚCLEO Socket.IO (no HTML) |
+| content-type NO es text/html (nginx no devuelve la app) |
+| POST /comprobantes → 201 (dispara evento realtime) |
+| REGRESIÓN: gateway expone emitPedidoActualizado + pedidos.service lo invoca + 'pedido:actualizado' |
+| **Cliente WS real**: socket.io-client conecta al nginx, cobra y entrega un para_llevar y confirma que `pedido:actualizado` llega AL SOCKET en vivo (al cobrar pagada_pendiente, al entregar entregada) |
 
 ---
 
 ## Reglas del juego
 - **Antes de bumpear/desplegar → correr la suite.** Si algo nuevo del código no
-  está en la suite, añadir SU check primero.
+  está en la suite, añadir SU check primero (Regla de ORO).
+- **Este COBERTURA.md se actualiza en la MISMA tanda** en que se añaden checks —
+  nunca debe quedar desactualizado respecto a smoke.mjs.
 - Cada `check()` llama a la API real contra `:test` (nginx→backend).
-- Datos temporales (usuarios, facturas de prueba) → crear con `psql()` y limpiar.
+- Datos temporales (usuarios, facturas, pedidos, ventas, pagos de prueba) →
+  crear con `psql()` y limpiar (incluye ventas huérfanas que crea el cobrar).
 - Respetar el rate-limit de login (429 → backoff, no marcar como fallo).
-- Al terminar cada fase, bumpear SOLO si hubo deploy (backend+frontend, mismo nº)
-  y volver a correr la suite completa.
-
-## Cómo correr
-```
-cd /opt/data/proyectos/fiumicello/backend
-./e2e/run-smoke.sh          # usa fiumicello-backend
-```
-Exit 0 = todo pasa. Exit 1 = hay fallos (los lista).
+- Los checks NO hardcodean ids de BD (p. ej. id_producto: 48): obtener el id
+  real desde la API (GET /carta) — portable entre réplicas.
+- Los cambios de UI pura no suman check API (no hay endpoint que los pruebe);
+  la protección va al skill. Los fixes de backend SIEMPRE suman check.
