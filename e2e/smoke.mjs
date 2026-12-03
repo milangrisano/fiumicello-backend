@@ -1134,6 +1134,18 @@ async function main() {
         // El detalle por venta incluye la venta creada con sus medio(s).
         const ventaEnDetalle = detalleM.some((v) => Number(v?.id) === Number(ventaM));
         check('MedioPago: venta en ventas_detalle', ventaEnDetalle, `ids=${JSON.stringify(detalleM.map(v => v?.id))}`);
+        // REGRESIÓN 0.18.14: el detalle por venta DEBE traer el MONTO de cada
+        // medio (pagos_detalle [{medio,monto}]) cuando hubo división — el
+        // usuario quiere ver "Efectivo 50.000 + Tarjeta 30.000", no solo los
+        // nombres. Verificar que la venta dividida tiene pagos_detalle con 2
+        // entradas y que sus montos suman el total de la venta.
+        const ventaDet = detalleM.find((v) => Number(v?.id) === Number(ventaM));
+        const pd = ventaDet?.['pagos_detalle'];
+        check('MedioPago: venta dividida trae pagos_detalle (2 medios)', Array.isArray(pd) && pd.length === 2, `pd=${JSON.stringify(pd)}`);
+        if (Array.isArray(pd) && pd.length > 0) {
+          const sumaPd = pd.reduce((s, p) => s + Number(p?.monto ?? 0), 0);
+          check('MedioPago: suma montos de pagos_detalle = total venta', Math.abs(sumaPd - totalM) <= 0.01, `suma=${sumaPd} total=${totalM}`);
+        }
       }
       psql(`DELETE FROM pagos_pedido WHERE id_pedido=${pedMId}; DELETE FROM pedido_items WHERE id_pedido=${pedMId}; DELETE FROM pedidos WHERE id=${pedMId};`);
       // La venta creada por el cobrar también se limpia (ítems + venta).

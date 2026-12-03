@@ -351,15 +351,21 @@ export class ResumenesService {
         ? await this.pagosPedido.find({ where: { id_venta: v.id } })
         : [];
       let medios: string;
+      // Detalle con MONTO por medio (REGRESIÓN 0.18.14): el usuario quiere ver
+      // cuánto se pagó en cada tipo cuando la cuenta se dividió, p. ej.
+      // "Efectivo 50.000 + Tarjeta 30.000", no solo los nombres.
+      const pagosDetalle: Array<{ medio: string; monto: number }> = [];
       if (pagos && pagos.length > 0) {
         const partes: string[] = [];
         for (const p of pagos) {
           const medio = p.forma_pago_nombre || 'Sin medio';
           if (medio.toLowerCase() === 'pendiente') continue;
+          const monto = num(p.monto ?? 0);
           partes.push(medio);
+          pagosDetalle.push({ medio, monto });
           porMedioMap.set(
             medio,
-            (porMedioMap.get(medio) || 0) + Number(p.monto ?? 0),
+            (porMedioMap.get(medio) || 0) + monto,
           );
         }
         medios = [...new Set(partes)].join(' + ');
@@ -368,10 +374,9 @@ export class ResumenesService {
         const medio = v.forma_pago_nombre || 'Sin medio';
         medios = medio;
         if (medio.toLowerCase() !== 'pendiente') {
-          porMedioMap.set(
-            medio,
-            (porMedioMap.get(medio) || 0) + Number(v.total ?? 0),
-          );
+          const monto = num(v.total ?? 0);
+          pagosDetalle.push({ medio, monto });
+          porMedioMap.set(medio, (porMedioMap.get(medio) || 0) + monto);
         }
       }
       ventasDetalle.push({
@@ -384,6 +389,7 @@ export class ResumenesService {
         total: num(v.total ?? 0),
         forma_pago_nombre: v.forma_pago_nombre,
         medios_pago: medios, // medio(s) real(es), incluida división de cuenta
+        pagos_detalle: pagosDetalle, // {medio, monto} por parte (0.18.14)
         anulada: v.anulada,
       });
     }
