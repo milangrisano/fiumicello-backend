@@ -379,6 +379,40 @@ export class OcrController {
       }
     }
 
+    // ── CONSOLIDACIÓN DE INFORMACIÓN (paralela a la de resolución) ────
+    // Regla de negocio (Enrique): la consolidación NUNCA degrada información.
+    // En un duplicado, el ARCHIVO se decide por resolución (esMejor) y el
+    // REGISTRO por información (nº ítems / campos leídos) — en paralelo, sin
+    // obligarlos a ganar/perder juntos. Si el re-ingreso trae MÁS ítems que el
+    // registro existente, se actualizan los ítems del id existente in place
+    // (nunca duplicar fila). PLAN-CONSOLIDAR-RESOLUCION-INFORMACION.
+    let motivoInfo = '';
+    if (yaExistia && resultado.tipo === 'factura' && creado?.id) {
+      try {
+        const existenteInfo = await this.facturas.findItems(Number(creado.id));
+        const itemsExistentes = (existenteInfo as any)?.items ?? [];
+        const itemsNuevos = Array.isArray(resultado.items) ? resultado.items : [];
+        const nExist = itemsExistentes.length;
+        const nNuevo = itemsNuevos.length;
+        if (nNuevo > nExist) {
+          await this.facturas.reemplazarItems(Number(creado.id), itemsNuevos);
+          motivoInfo = `información actualizada: ${nExist} → ${nNuevo} ítems (se conserva la mejor foto aparte)`;
+          this.logger.log(
+            `Consolidación info: factura ${creado.id} ítems ${nExist} → ${nNuevo} (re-ingreso con más productos)`,
+          );
+        } else {
+          motivoInfo =
+            nNuevo === nExist
+              ? `información igual (${nNuevo} ítems)`
+              : `existente con más información (${nExist} > ${nNuevo}) — se conserva`;
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Consolidación de información omitida: ${(err as Error).message}`,
+        );
+      }
+    }
+
     // Escribir el sidecar JSON junto a la imagen (convención X.jpg ↔ X.json).
     // Aunque el registro ya existiera (duplicado), el sidecar se regenera con
     // los datos leídos para mantener la carpeta de imágenes siempre consistente.
@@ -453,6 +487,12 @@ export class OcrController {
               motivo: motivoConservacion,
             },
           }
+        : {}),
+      // Trazabilidad de consolidación de INFORMACIÓN (paralela a resolución):
+      // solo aparece en duplicados de facturas y dice si los ítems se
+      // actualizaron o por qué se conservó el existente.
+      ...(yaExistia && resultado.tipo === 'factura' && motivoInfo
+        ? { informacion: { actualizada: motivoInfo.startsWith('información actualizada'), motivo: motivoInfo } }
         : {}),
     };
   }

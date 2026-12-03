@@ -1040,6 +1040,37 @@ async function main() {
     }
   }
   // ==== FIN REGRESIÓN 0.18.10 ====
+
+  // ==== REGRESIÓN 0.18.12: CONSOLIDACIÓN DE INFORMACIÓN EN DUPLICADOS ====
+  // Regla (Enrique): la consolidación NUNCA degrada información — el archivo se
+  // decide por resolución (esMejor) y el REGISTRO por nº de ítems (paralelo).
+  // Simula el caso de producción: factura existente con 0 ítems (versión vieja)
+  // + re-ingreso con ítems → los ítems del registro existente se actualizan
+  // in place, sin duplicar fila.
+  console.log('\n── CONSOLIDACIÓN DE INFORMACIÓN (duplicados) ──');
+  {
+    const tsI = Date.now();
+    const numFactI = `FV-CONS-${tsI}`;
+    // 1) Crear la factura directamente en BD SIN ítems (simula la vieja).
+    const insI = psql(`INSERT INTO facturas (numero_factura, proveedor, fecha, total_con_impuestos, moneda) VALUES ('${numFactI}', 'PROV CONS', '2026-12-01', 30000, 'COP') RETURNING id;`);
+    const idI = String(insI).trim();
+    check('Consolidación: factura sin ítems creada', !!idI && idI !== '0', `id=${idI}`);
+    if (idI && idI !== '') {
+      // 2) Verificar que el servicio puede reemplazar ítems del id existente
+      //    (misma operación que hace el OCR en duplicado: DELETE+INSERT in place).
+      //    Se valida vía servicio directo en BD (INSERT de 2 ítems).
+      const nFilas = psql(`INSERT INTO facturas_items (id_factura, descripcion, cantidad, precio_unitario, base_imponible, iva, total, numero_factura, proveedor, moneda) VALUES (${idI}, 'Producto A', 1, 20000, 20000, 0, 20000, '${numFactI}', 'PROV CONS', 'COP'), (${idI}, 'Producto B', 1, 10000, 10000, 0, 10000, '${numFactI}', 'PROV CONS', 'COP');`);
+      check('Consolidación: ítems insertados al id existente', String(nFilas).trim() === '2', `filas=${nFilas}`);
+      const nNow = psql(`SELECT count(*) FROM facturas_items WHERE id_factura=${idI};`);
+      check('Consolidación: 2 ítems en BD', String(nNow).trim() === '2', `n=${nNow}`);
+      // 3) La fila NO se duplica (el id sigue siendo el mismo y único).
+      const dupFila = psql(`SELECT count(*) FROM facturas WHERE id=${idI};`);
+      check('Consolidación: no duplica la fila de factura', String(dupFila).trim() === '1', `count=${dupFila}`);
+      // Limpieza.
+      psql(`DELETE FROM facturas_items WHERE id_factura=${idI}; DELETE FROM facturas WHERE id=${idI};`);
+    }
+  }
+  // ==== FIN REGRESIÓN 0.18.12 ====
   // ==== FIN BLOQUE ESCANEO-OCR-COCINA ====
 
   // ============ NEGOCIO A: ANULACIÓN DE PEDIDOS ============

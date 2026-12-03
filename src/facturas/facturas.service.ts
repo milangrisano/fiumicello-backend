@@ -246,6 +246,37 @@ export class FacturasService {
     return this.findOne(id);
   }
 
+  /**
+   * Replace the item set of an EXISTING invoice (used by consolidation of
+   * duplicates: when a re-scanned duplicate brings MORE information/items
+   * than the stored record, update the items of the existing id in place —
+   * never duplicate the row, never lose information).
+   */
+  async reemplazarItems(
+    id: number,
+    items: Array<Record<string, unknown>>,
+  ): Promise<number> {
+    await this.findOne(id);
+    await this.itemsRepo.delete({ id_factura: id });
+    if (items.length > 0) {
+      const factura = await this.findOne(id);
+      const filas = items.map((it) =>
+        this.itemsRepo.create({
+          ...(it as Partial<FacturaItem>),
+          id_factura: id,
+          numero_factura:
+            (it as any)?.numero_factura ?? factura.numero_factura ?? null,
+          fecha_factura:
+            (it as any)?.fecha_factura ?? factura.fecha ?? null,
+          proveedor: (it as any)?.proveedor ?? factura.proveedor ?? null,
+          moneda: (it as any)?.moneda ?? factura.moneda ?? 'COP',
+        }),
+      );
+      await this.itemsRepo.save(filas);
+    }
+    return items.length;
+  }
+
   async remove(id: number): Promise<{ deleted: boolean; id: number }> {
     await this.findOne(id);
     // Soft delete: se marca deleted_at (la fila y su histórico contable queda
