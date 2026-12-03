@@ -5,7 +5,7 @@ Mapa de qué verifica `smoke.mjs` hoy. **Este archivo debe reflejar SIEMPRE el
 checks (Regla de ORO). Si ves "falta X" aquí y la suite ya lo cubre, es un
 error de desactualización: corregirlo.
 
-**Estado actual: 334 checks** (última corrida: 334/334 ✅).
+**Estado actual: 336 checks** (última corrida: 336/336 ✅).
 
 La suite golpea el stack real `:test` por nginx (http://frontend/api →
 backend), crea usuarios/ventas/pedidos temporales y los limpia al final. Sin
@@ -51,6 +51,7 @@ Exit 0 = todo pasa. Exit 1 = fallos (los lista).
 | POST /facturas SIN items → 400; items vacío → 400 (REGRESIÓN 0.18.11 — regla: no existe factura sin producto) |
 | Consolidación de INFORMACIÓN en duplicados (REGRESIÓN 0.18.12): factura sin ítems + reemplazo in place de ítems sin duplicar fila |
 | Resumen contable EXPRESA medio de pago (REGRESIÓN 0.18.13): ventas_por_medio (desglose por medio real, incluida división de cuenta) + ventas_detalle (medio(s) por venta); suma desglose = monto del período |
+| Resumen contable: MONTO por medio en venta dividida (REGRESIÓN 0.18.14): pagos_detalle [{medio,monto}] por venta — 2 entradas para división, suma = total de la venta |
 | GET /facturas (filtros) → 200 lista; GET :id con items |
 | POST duplicado (mismo numero+fecha) → 409 ya_existia |
 | PUT /facturas/:id → 200 edita |
