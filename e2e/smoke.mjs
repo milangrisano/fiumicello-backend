@@ -1074,6 +1074,67 @@ async function main() {
     }
   }
   // ==== FIN REGRESIÓN 0.18.12 ====
+
+  // ==== REGRESIÓN 0.18.13: RESUMEN CONTABLE EXPRESA EL MEDIO DE PAGO ====
+  // Reporte de Enrique: "el resumen contable no expresa el medio de pago".
+  // Tras la división de cuenta (0.18.10) una venta puede tener VARIOS medios en
+  // pagos_pedido, pero el contable() solo devolvía {monto,count}. Ahora debe
+  // devolver ventas_por_medio (desglose agregado) y ventas_detalle (medio(s)
+  // por venta, incluida división). Verificación: cobrar una comanda con 2
+  // medios distintos → GET /resumenes/contable del período → ventas_por_medio
+  // contiene los 2 medios y su suma = total de la venta.
+  console.log('\n── RESUMEN CONTABLE EXPRESA EL MEDIO DE PAGO ──');
+  {
+    // Crear una comanda y cobrarla con 2 medios (división) en el período de hoy.
+    const fechaHoy = new Date().toISOString().slice(0, 10);
+    const cartaM = await raw('GET', '/carta', { token: ADMIN });
+    let idProdM = 1;
+    if (cartaM.status === 200 && cartaM.data?.categorias) {
+      const todos = [];
+      for (const c of cartaM.data.categorias) { if (Array.isArray(c.items)) todos.push(...c.items); }
+      if (todos.length) idProdM = todos[0].id || 1;
+    }
+    const formasM = await raw('GET', '/ventas/formas-pago', { token: ADMIN });
+    const activasM = Array.isArray(formasM.data) ? formasM.data.filter(f => f.activo === true) : [];
+    const mfp1 = activasM[0]?.id ?? null;
+    const mfp2 = activasM[1]?.id ?? null;
+    const mNombre1 = activasM[0]?.nombre ?? 'EFECTIVO';
+    const mNombre2 = activasM[1]?.nombre ?? 'TARJETA';
+    const crearM = await raw('POST', '/pedidos', { token: ADMIN, body: { escenario: 'mesa', numero_mesa: `MED-${Date.now() % 100000}`, items: [{ id_producto: idProdM, cantidad: 2 }] } });
+    check('MedioPago: POST /pedidos → 201', crearM.status === 201, `status=${crearM.status}`);
+    const pedMId = crearM.data?.id;
+    if (pedMId) {
+      const totalM = Number(crearM.data?.total ?? 0);
+      const mitadM = Math.round((totalM / 2) * 100) / 100;
+      const cobrarM = await raw('POST', `/pedidos/${pedMId}/cobrar`, { token: ADMIN, body: { pagos: [{ monto: mitadM, id_forma_pago: mfp1 }, { monto: totalM - mitadM, id_forma_pago: mfp2 }] } });
+      check('MedioPago: cobrar con 2 medios → 201', cobrarM.status === 201, `status=${cobrarM.status}`);
+      const ventaM = psql(`SELECT id FROM ventas WHERE numero_mesa IN (SELECT numero_mesa FROM pedidos WHERE id=${pedMId}) LIMIT 1;`);
+      check('MedioPago: venta creada', !!ventaM, `venta=${ventaM}`);
+      if (ventaM) {
+        // El contable() filtra por fecha >= desde (substr fecha 1-10): la venta
+        // se creó hoy (fecha Bogotá). Consultar el rango de hoy para encontrarla.
+        const rcM = await raw('GET', `/resumenes/contable?desde=${fechaHoy}T00:00:00.000Z&hasta=${fechaHoy}T23:59:59.999Z`, { token: ADMIN });
+        check('MedioPago: GET /resumenes/contable → 200', rcM.status === 200, `status=${rcM.status}`);
+        const porMedioM = Array.isArray(rcM.data?.ventas_por_medio) ? rcM.data.ventas_por_medio : [];
+        const detalleM = Array.isArray(rcM.data?.ventas_detalle) ? rcM.data.ventas_detalle : [];
+        check('MedioPago: ventas_por_medio presente (array)', Array.isArray(porMedioM), `len=${porMedioM.length}`);
+        // Los 2 medios usados deben estar en el desglose (con montos > 0).
+        const nombreEnDesglose = (nombre) => porMedioM.some((m) => String(m.medio || '').toLowerCase() === String(nombre || '').toLowerCase() && Number(m.total || 0) > 0);
+        check('MedioPago: medio 1 en ventas_por_medio', nombreEnDesglose(mNombre1), `medios=${JSON.stringify(porMedioM.map(m => m.medio))}`);
+        check('MedioPago: medio 2 en ventas_por_medio', nombreEnDesglose(mNombre2), `medios=${JSON.stringify(porMedioM.map(m => m.medio))}`);
+        // Suma del desglose = total de la venta (±0.01).
+        const sumaMedios = porMedioM.reduce((s, m) => s + Number(m.total || 0), 0);
+        check('MedioPago: suma desglose ≈ total venta', Math.abs(sumaMedios - totalM) <= 0.01, `suma=${sumaMedios} total=${totalM}`);
+        // El detalle por venta incluye la venta creada con sus medio(s).
+        const ventaEnDetalle = detalleM.some((v) => Number(v?.id) === Number(ventaM));
+        check('MedioPago: venta en ventas_detalle', ventaEnDetalle, `ids=${JSON.stringify(detalleM.map(v => v?.id))}`);
+      }
+      psql(`DELETE FROM pagos_pedido WHERE id_pedido=${pedMId}; DELETE FROM pedido_items WHERE id_pedido=${pedMId}; DELETE FROM pedidos WHERE id=${pedMId};`);
+      // La venta creada por el cobrar también se limpia (ítems + venta).
+      psql(`DELETE FROM venta_items vi USING ventas v WHERE vi.id_venta = v.id AND v.numero_mesa LIKE 'MED-%'; DELETE FROM ventas WHERE numero_mesa LIKE 'MED-%';`);
+    }
+  }
+  // ==== FIN REGRESIÓN 0.18.13 ====
   // ==== FIN BLOQUE ESCANEO-OCR-COCINA ====
 
   // ============ NEGOCIO A: ANULACIÓN DE PEDIDOS ============

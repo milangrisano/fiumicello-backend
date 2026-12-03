@@ -8,6 +8,7 @@ import { VentaItem } from '../entities/venta-item.entity';
 import { Factura, extraer4 } from '../entities/factura.entity';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { ComprobantePago } from '../entities/comprobante.entity';
+import { PagoPedido } from '../entities/pago-pedido.entity';
 import { partesFechaBogota } from '../common/date-utils';
 
 export interface RangoPeriodo {
@@ -24,6 +25,8 @@ export class ResumenesService {
     @InjectRepository(Factura) private readonly facturas: Repository<Factura>,
     @InjectRepository(ComprobantePago)
     private readonly comprobantes: Repository<ComprobantePago>,
+    @InjectRepository(PagoPedido)
+    private readonly pagosPedido: Repository<PagoPedido>,
     private readonly realtime: RealtimeGateway,
   ) {}
 
@@ -331,6 +334,64 @@ export class ResumenesService {
       .getMany();
     const montoVentas = ventas.reduce((s, x) => s + Number(x.total ?? 0), 0);
 
+    const num = (v: any) => Number(v ?? 0);
+
+    // ── Ventas con su medio de pago (REGRESIÓN 0.18.13) ────────────────
+    // El resumen contable DEBE expresar el medio de pago de cada venta
+    // (reporte de Enrique). Con la división de cuenta (0.18.10) una venta
+    // puede tener VARIOS medios en pagos_pedido: si existen partes, se
+    // resuelve desde ahí (cada parte con su medio real); si no, se usa el
+    // snapshot forma_pago_nombre de la venta (compatible con ventas viejas).
+    // ventas_por_medio = desglose agregado {medio, total} del período.
+    // ventas_detalle   = cada venta con su(s) medio(s) concatenado(s).
+    const ventasDetalle: Array<Record<string, unknown>> = [];
+    const porMedioMap = new Map<string, number>();
+    for (const v of ventas) {
+      const pagos = v.id
+        ? await this.pagosPedido.find({ where: { id_venta: v.id } })
+        : [];
+      let medios: string;
+      if (pagos && pagos.length > 0) {
+        const partes: string[] = [];
+        for (const p of pagos) {
+          const medio = p.forma_pago_nombre || 'Sin medio';
+          if (medio.toLowerCase() === 'pendiente') continue;
+          partes.push(medio);
+          porMedioMap.set(
+            medio,
+            (porMedioMap.get(medio) || 0) + Number(p.monto ?? 0),
+          );
+        }
+        medios = [...new Set(partes)].join(' + ');
+        if (medios.length === 0) medios = v.forma_pago_nombre || 'Sin medio';
+      } else {
+        const medio = v.forma_pago_nombre || 'Sin medio';
+        medios = medio;
+        if (medio.toLowerCase() !== 'pendiente') {
+          porMedioMap.set(
+            medio,
+            (porMedioMap.get(medio) || 0) + Number(v.total ?? 0),
+          );
+        }
+      }
+      ventasDetalle.push({
+        id: v.id,
+        numero_factura: v.numero_factura,
+        fecha: v.fecha,
+        escenario: v.escenario,
+        numero_mesa: v.numero_mesa,
+        cliente_nombre: v.cliente_nombre,
+        total: num(v.total ?? 0),
+        forma_pago_nombre: v.forma_pago_nombre,
+        medios_pago: medios, // medio(s) real(es), incluida división de cuenta
+        anulada: v.anulada,
+      });
+    }
+    const ventasPorMedio = [...porMedioMap.entries()]
+      .map(([medio, total]) => ({ medio, total: Math.round(total * 100) / 100 }))
+      .sort((a, b) => b.total - a.total);
+    // ── Fin ventas por medio (REGRESIÓN 0.18.13) ────────────────────────
+
     // Facturas (gastos) del período
     const facturas = await this.facturas
       .createQueryBuilder('f')
@@ -353,8 +414,6 @@ export class ResumenesService {
       (s, x) => s + Number(x.total_con_impuestos ?? 0),
       0,
     );
-
-    const num = (v: any) => Number(v ?? 0);
 
     // Clasificación de comprobantes: cuentas personales del restaurante =
     // "transferencia a otras cuentas"; el resto = "pago a proveedores".
@@ -423,6 +482,8 @@ export class ResumenesService {
       desde: r.desde.toISOString(),
       hasta: r.hasta.toISOString(),
       ventas: { monto: montoVentas, count: ventas.length },
+      ventas_por_medio: ventasPorMedio,
+      ventas_detalle: ventasDetalle,
       facturas: { monto: montoFacturas, count: facturas.length },
       comprobantes: { monto: montoComprobantes, count: comprobantes.length },
       utilidad: montoVentas - montoFacturas,
