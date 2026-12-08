@@ -1042,10 +1042,16 @@ async function main() {
   // ==== REGRESIÓN 0.18.16: COBRO PARTE A PARTE (pago incremental retomable) ====
   console.log('\n── COBRO PARTE A PARTE (pago incremental) ──');
   {
-    // Turno de caja propio del bloque (puede que la FASE 3H ya haya cerrado el global).
-    const abrirCA = await raw('POST', '/caja/abrir', { token: ADMIN, body: { efectivo_inicial: 100000 } });
-    const turnoParteId = abrirCA.data?.id;
-    check('Parte-a-parte: turno de caja abierto', !!turnoParteId, `turno=${turnoParteId}`);
+    // Turno de caja: reutilizar el activo si existe (una corrida previa o la
+    // FASE 3H pudo dejar uno abierto); si no, abrir uno nuevo.
+    let turnoParteId = psql(`SELECT id FROM turnos_caja WHERE estado='abierto' ORDER BY id DESC LIMIT 1;`);
+    let turnoParteCreado = false;
+    if (!turnoParteId) {
+      const abrirCA = await raw('POST', '/caja/abrir', { token: ADMIN, body: { efectivo_inicial: 100000 } });
+      turnoParteId = abrirCA.data?.id;
+      turnoParteCreado = true;
+    }
+    check('Parte-a-parte: turno de caja activo', !!turnoParteId, `turno=${turnoParteId}`);
     const cartaP = await raw('GET', '/carta', { token: ADMIN });
     let idProdP = 1;
     if (cartaP.status === 200 && cartaP.data?.categorias) {
@@ -1103,8 +1109,8 @@ async function main() {
       psql(`DELETE FROM pagos_pedido WHERE id_pedido=${pedPId};`);
       psql(`DELETE FROM pedido_items WHERE id_pedido=${pedPId}; DELETE FROM pedidos WHERE id=${pedPId};`);
     }
-    // Limpieza del turno propio del bloque.
-    if (turnoParteId) { psql(`DELETE FROM movimientos_caja WHERE id_turno=${turnoParteId}; DELETE FROM turnos_caja WHERE id=${turnoParteId};`); }
+    // Limpieza del turno propio (solo si este bloque lo creó; no tocar el activo preexistente).
+    if (turnoParteCreado && turnoParteId) { psql(`DELETE FROM movimientos_caja WHERE id_turno=${turnoParteId}; DELETE FROM turnos_caja WHERE id=${turnoParteId};`); }
   }
   // ==== FIN REGRESIÓN 0.18.16 ====
 
