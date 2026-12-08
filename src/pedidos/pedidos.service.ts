@@ -183,6 +183,11 @@ export class PedidosService {
     if (p.estado !== 'abierta') {
       throw new ForbiddenException('Solo se pueden agregar items a pedidos abiertos.');
     }
+    // Regla de negocio: una cuenta en COBRO por partes no admite más ítems.
+    // (se detecta por numero_factura ya asignado = primer pago hecho).
+    if (p.numero_factura) {
+      throw new ForbiddenException('La cuenta ya está en cobro; no se pueden agregar más ítems.');
+    }
     await this.agregarItems(id, items);
     const total = await this.recalcularDirecto(id);
     p.total = total;
@@ -197,9 +202,16 @@ export class PedidosService {
     if (idTurno) where.id_turno = idTurno;
     const rows = await this.pedidos.find({ where, order: { id: 'DESC' } });
     const items = await this.pedidoItems.find();
+    const pagos = await this.pagosPedido.find();
     const out: any[] = [];
     for (const p of rows) {
-      out.push(this.shape(p, items.filter((i) => i.id_pedido === p.id)));
+      const res: any = this.shape(p, items.filter((i) => i.id_pedido === p.id));
+      // Seguimiento de cobro por partes (mismo que obtener: pagos + total_pagado + pendiente).
+      const pagosPedido = pagos.filter((x) => x.id_pedido === p.id);
+      res.pagos = pagosPedido;
+      res.total_pagado = pagosPedido.reduce((acc, x) => acc + Number(x.monto || 0), 0);
+      res.pendiente = Math.max(0, Number(p.total) - res.total_pagado);
+      out.push(res);
     }
     return out;
   }
@@ -208,7 +220,14 @@ export class PedidosService {
     const p = await this.pedidos.findOneBy({ id });
     if (!p) throw new NotFoundException('Pedido no encontrado.');
     const items = await this.pedidoItems.find({ where: { id_pedido: id } });
-    return this.shape(p, items);
+    const res = this.shape(p, items) as any;
+    // Seguimiento de cobro por partes (pago incremental retomable):
+    // pagos ya cobrados + total pagado + pendiente.
+    const pagos = await this.pagosPedido.find({ where: { id_pedido: id } });
+    res.pagos = pagos;
+    res.total_pagado = pagos.reduce((acc, x) => acc + Number(x.monto || 0), 0);
+    res.pendiente = Math.max(0, Number(p.total) - res.total_pagado);
+    return res;
   }
 
   private shape(p: Pedido, items: PedidoItem[]) {
@@ -338,6 +357,134 @@ export class PedidosService {
     // Tiempo real: al cobrar, los demás terminales refrescan "para llevar" y
     // "domicilios" al instante (la comanda pasa a pagada_pendiente).
     this.realtime.emitPedidoActualizado({ id: p.id, escenario: p.escenario, estado: p.estado });
+    return this.obtener(id);
+  }
+
+  /**
+   * Cobra UNA parte de un pedido dividido (pago incremental "parte a parte").
+   * Reglas (diseño aprobado por Enrique, 0.18.x):
+   *  - Si es el PRIMER pago del pedido: crea la Venta (numero_factura + items) y
+   *    registra el pago en pagos_pedido (cuenta en el arqueo de caja YA).
+   *  - Si quedan montos sin pagar: el pedido SIGUE 'abierta' (retomable en mesas).
+   *  - Cuando la suma de pagos == total: el pedido se cierra (facturada | pagada_pendiente).
+   *  - NO hay botón "cerrar cuenta": se cierra con la ÚLTIMA parte pagada.
+   */
+  async pagarParte(
+    id: number,
+    parte: { monto: number; id_forma_pago?: number | null },
+  ) {
+    const p = await this.pedidos.findOneBy({ id });
+    if (!p) throw new NotFoundException('Pedido no encontrado.');
+    if (p.estado === 'anulada' || p.estado === 'entregada') {
+      throw new ForbiddenException('El pedido ya no está cobrable.');
+    }
+    if (p.estado !== 'abierta' && p.estado !== 'facturada' && p.estado !== 'pagada_pendiente') {
+      throw new ForbiddenException('El pedido ya no está abierto.');
+    }
+    const turno = await this.turnosCaja.activo();
+    if (!turno) {
+      throw new BadRequestException('Debe abrir la caja (turno) antes de cobrar.');
+    }
+
+    const monto = Number(parte.monto || 0);
+    if (monto <= 0) throw new BadRequestException('El monto de la parte debe ser mayor a 0.');
+
+    // Pagos ya cobrados de este pedido (seguimiento).
+    const pagosPrevios = await this.pagosPedido.find({ where: { id_pedido: id } });
+    const sumaCobrada = pagosPrevios.reduce((acc, x) => acc + Number(x.monto || 0), 0);
+    const pendiente = Number(p.total) - sumaCobrada;
+
+    if (monto > pendiente + 0.01) {
+      throw new BadRequestException(
+        `El monto de la parte (${monto}) supera lo pendiente (${pendiente.toFixed(2)}).`,
+      );
+    }
+
+    // Resolver forma de pago de esta parte.
+    let formaPagoNombre: string | null = null;
+    if (parte.id_forma_pago) {
+      const fp = await this.formasPago.findOneBy({ id: parte.id_forma_pago });
+      if (fp) formaPagoNombre = fp.nombre;
+    }
+
+    // ¿Ya existe una venta para este pedido? (se crea en el primer pago).
+    // Se busca por el numero_factura ya asignado (correlativo único).
+    let venta = p.numero_factura
+      ? await this.ventas.findOneBy({ numero_factura: p.numero_factura })
+      : null;
+
+    await this.dataSource.transaction(async (em) => {
+      const ventaRepo = em.getRepository(Venta);
+      const ventaItemRepo = em.getRepository(VentaItem);
+      const pagoPedidoRepo = em.getRepository(PagoPedido);
+
+      // Primer pago: crear la venta (numero_factura + items + snapshot del medio).
+      if (!venta) {
+        p.numero_factura = await this.siguienteNumeroFactura();
+        p.id_forma_pago = parte.id_forma_pago || null;
+        p.forma_pago_nombre = formaPagoNombre;
+        const v = ventaRepo.create({
+          numero_factura: p.numero_factura!,
+          escenario: p.escenario,
+          numero_mesa: p.numero_mesa,
+          cliente_nombre: p.cliente_nombre,
+          direccion: p.direccion,
+          telefono: p.telefono,
+          id_forma_pago: p.id_forma_pago,
+          forma_pago_nombre: p.forma_pago_nombre,
+          total: p.total,
+          creado_por: p.creado_por,
+          fecha: nowLocalISO(),
+          id_turno: turno.id,
+        });
+        venta = await ventaRepo.save(v);
+        const items = await em.getRepository(PedidoItem).find({ where: { id_pedido: id } });
+        for (const it of items) {
+          await ventaItemRepo.save(
+            ventaItemRepo.create({
+              id_venta: venta.id,
+              id_producto: it.id_producto,
+              nombre: it.nombre,
+              tamanio: it.tamanio,
+              cantidad: it.cantidad,
+              precio_unitario: it.precio_unitario,
+              subtotal: it.subtotal,
+              costo_unitario: it.costo_unitario,
+              created_at: new Date().toISOString(),
+            }),
+          );
+        }
+      }
+
+      // Registrar ESTE pago (cuenta en el arqueo de caja de inmediato).
+      await pagoPedidoRepo.save(
+        pagoPedidoRepo.create({
+          id_pedido: p.id,
+          id_venta: venta.id,
+          monto,
+          id_forma_pago: parte.id_forma_pago || null,
+          forma_pago_nombre: formaPagoNombre,
+          fecha: nowLocalISO(),
+        }),
+      );
+    });
+
+    // ¿Se completó la cuenta? Cerrar SOLO con la última parte (no hay botón de cierre).
+    const sumaNueva = sumaCobrada + monto;
+    const completa = Math.abs(sumaNueva - Number(p.total)) <= 0.01;
+    if (completa) {
+      p.id_forma_pago = p.id_forma_pago;
+      if (p.escenario === 'mesa') {
+        p.estado = 'facturada';
+      } else {
+        p.estado = 'pagada_pendiente';
+      }
+    }
+    await this.pedidos.save(p);
+
+    // Tiempo real: refresca mesas/para-llevar/domicilios en todos los terminales.
+    this.realtime.emitPedidoActualizado({ id: p.id, escenario: p.escenario, estado: p.estado });
+
     return this.obtener(id);
   }
 

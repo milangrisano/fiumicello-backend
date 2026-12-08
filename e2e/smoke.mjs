@@ -1039,7 +1039,74 @@ async function main() {
       psql(`DELETE FROM pagos_pedido WHERE id_pedido=${pedSId};`);
     }
   }
-  // ==== FIN REGRESIÓN 0.18.10 ====
+  // ==== REGRESIÓN 0.18.16: COBRO PARTE A PARTE (pago incremental retomable) ====
+  console.log('\n── COBRO PARTE A PARTE (pago incremental) ──');
+  {
+    // Turno de caja propio del bloque (puede que la FASE 3H ya haya cerrado el global).
+    const abrirCA = await raw('POST', '/caja/abrir', { token: ADMIN, body: { efectivo_inicial: 100000 } });
+    const turnoParteId = abrirCA.data?.id;
+    check('Parte-a-parte: turno de caja abierto', !!turnoParteId, `turno=${turnoParteId}`);
+    const cartaP = await raw('GET', '/carta', { token: ADMIN });
+    let idProdP = 1;
+    if (cartaP.status === 200 && cartaP.data?.categorias) {
+      const todos = [];
+      for (const c of cartaP.data.categorias) { if (Array.isArray(c.items)) todos.push(...c.items); }
+      if (todos.length) idProdP = todos[0].id || 1;
+    }
+    const formasP = await raw('GET', '/ventas/formas-pago', { token: ADMIN });
+    const activasP = Array.isArray(formasP.data) ? formasP.data.filter(f => f.activo === true) : [];
+    const fpP1 = activasP[0]?.id ?? null;
+    const fpP2 = activasP[1]?.id ?? null;
+
+    // Pedido en 2 partes: pagar UNA sola → debe quedar 'abierta' (retomable)
+    // con seguimiento (pagos, total_pagado, pendiente) y venta creada.
+    const crearP = await raw('POST', '/pedidos', { token: ADMIN, body: { escenario: 'mesa', numero_mesa: `PAGAR-${Date.now() % 100000}`, items: [{ id_producto: idProdP, cantidad: 2 }] } });
+    const pedPId = crearP.data?.id;
+    check('Parte-a-parte: pedido creado', !!pedPId, `id=${pedPId}`);
+    if (pedPId) {
+      const totalP = Number(crearP.data?.total ?? 0);
+      const parte1 = Math.round((totalP / 2) * 100) / 100;
+      const parte2 = Math.round((totalP - parte1) * 100) / 100;
+
+      // Primer pago: 1 parte de 2.
+      const p1 = await raw('POST', `/pedidos/${pedPId}/pagar`, { token: ADMIN, body: { monto: parte1, id_forma_pago: fpP1 } });
+      check('Parte-a-parte: pagar 1ª parte → 201', p1.status === 201, `status=${p1.status}`);
+      const estadoP1 = psql(`SELECT estado FROM pedidos WHERE id=${pedPId};`);
+      check('Parte-a-parte: tras 1ª parte pedido SIGUE abierta (retomable)', estadoP1 === 'abierta', `estado=${estadoP1}`);
+      const ventaP = psql(`SELECT id FROM ventas WHERE numero_mesa IN (SELECT numero_mesa FROM pedidos WHERE id=${pedPId});`);
+      check('Parte-a-parte: venta creada con la 1ª parte', !!ventaP, `venta=${ventaP}`);
+      const seguimiento = await raw('GET', `/pedidos/${pedPId}`, { token: ADMIN });
+      const totalPagado = Number(seguimiento.data?.total_pagado ?? 0);
+      const pendiente = Number(seguimiento.data?.pendiente ?? 0);
+      check('Parte-a-parte: obtener() expone total_pagado', Math.abs(totalPagado - parte1) <= 0.01, `total_pagado=${totalPagado} esperado=${parte1}`);
+      check('Parte-a-parte: obtener() expone pendiente', Math.abs(pendiente - parte2) <= 0.01, `pendiente=${pendiente} esperado=${parte2}`);
+
+      // Suma en BD del arqueo (la 1ª parte ya cuenta en caja).
+      const arqP = await raw('GET', `/caja/${turnoParteId}/arqueo`, { token: ADMIN });
+      check('Parte-a-parte: arqueo consultable', arqP.status === 200, `status=${arqP.status}`);
+
+      // No se pueden agregar ítems a una cuenta EN COBRO (numero_factura asignado).
+      const agregarBloq = await raw('POST', `/pedidos/${pedPId}/items`, { token: ADMIN, body: { items: [{ id_producto: idProdP, cantidad: 1 }] } });
+      check('Parte-a-parte: NO se pueden agregar ítems a cuenta en cobro → 403', agregarBloq.status === 403, `status=${agregarBloq.status}`);
+
+      // Segundo pago (última parte): se cierra la cuenta SOLO aquí.
+      const p2 = await raw('POST', `/pedidos/${pedPId}/pagar`, { token: ADMIN, body: { monto: parte2, id_forma_pago: fpP2 } });
+      check('Parte-a-parte: pagar última parte → 201', p2.status === 201, `status=${p2.status}`);
+      const estadoP2 = psql(`SELECT estado FROM pedidos WHERE id=${pedPId};`);
+      check('Parte-a-parte: cuenta SE CIERRA con la última parte', estadoP2 === 'facturada', `estado=${estadoP2}`);
+      const filasP = psql(`SELECT count(*) FROM pagos_pedido WHERE id_pedido=${pedPId};`);
+      check('Parte-a-parte: 2 pagos registrados', Number(filasP) === 2, `filas=${filasP}`);
+
+      // Limpieza: la venta + pagos + pedido de prueba.
+      const ventaPId = Number(ventaP);
+      if (ventaPId) { psql(`DELETE FROM venta_items WHERE id_venta=${ventaPId}; DELETE FROM ventas WHERE id=${ventaPId};`); }
+      psql(`DELETE FROM pagos_pedido WHERE id_pedido=${pedPId};`);
+      psql(`DELETE FROM pedido_items WHERE id_pedido=${pedPId}; DELETE FROM pedidos WHERE id=${pedPId};`);
+    }
+    // Limpieza del turno propio del bloque.
+    if (turnoParteId) { psql(`DELETE FROM movimientos_caja WHERE id_turno=${turnoParteId}; DELETE FROM turnos_caja WHERE id=${turnoParteId};`); }
+  }
+  // ==== FIN REGRESIÓN 0.18.16 ====
 
   // ==== REGRESIÓN 0.18.12: CONSOLIDACIÓN DE INFORMACIÓN EN DUPLICADOS ====
   // Regla (Enrique): la consolidación NUNCA degrada información — el archivo se

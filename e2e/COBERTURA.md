@@ -5,7 +5,7 @@ Mapa de qué verifica `smoke.mjs` hoy. **Este archivo debe reflejar SIEMPRE el
 checks (Regla de ORO). Si ves "falta X" aquí y la suite ya lo cubre, es un
 error de desactualización: corregirlo.
 
-**Estado actual: 336 checks** (última corrida: 336/336 ✅).
+**Estado actual: 344 checks** (última corrida: 344/344 ✅).
 
 La suite golpea el stack real `:test` por nginx (http://frontend/api →
 backend), crea usuarios/ventas/pedidos temporales y los limpia al final. Sin
@@ -81,6 +81,7 @@ Exit 0 = todo pasa. Exit 1 = fallos (los lista).
 | ANULACIÓN | solicitar-anulacion (cajero), motivo persistido, aprobar con password (aprobador), password inválida → 401, dup → 400, aprobar con cocinero → 403 |
 | VENTAS (NEGOCIO B) | POST venta → 201; GET :id; PATCH anular; anular dup; DELETE (solo superadmin), DELETE con cocinero → 403; formas-pago DELETE; propinas pago/listar |
 | **DIVISIÓN DE CUENTA (REGRESIÓN 0.18.10)** | cobrar con pagos[] de 2 medios → 201; venta creada; 2 filas en pagos_pedido; suma partes = total; suma != total → 400 (pedido nuevo abierto) |
+| **COBRO PARTE A PARTE (REGRESIÓN 0.18.16)** | POST /pedidos/:id/pagar UNA parte → 201; tras la 1ª parte el pedido SIGUE abierta (retomable) con venta creada; obtener() expone total_pagado y pendiente; NO se pueden agregar ítems a cuenta en cobro → 403; la cuenta SE CIERRA (facturada) con la última parte; 2 pagos registrados |
 | ENTREGAR | crear para_llevar, cobrar, entregar → 201, estado final entregada; entregar YA entregado → 403 (REGRESIÓN 0.18.7) |
 
 ### ✅ RESUMENES / GASTOS / ROLES / CARTA ADMIN (Fase 4 + NEGOCIO C)

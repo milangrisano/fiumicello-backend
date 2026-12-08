@@ -15,13 +15,26 @@ import {
   AgregarItemsPedidoDto,
   CambiarEstadoCocinaDto,
   CobrarPedidoDto,
+  PagoParteDto,
   SolicitarAnulacionDto,
   AnularPedidoDto,
 } from './dto/pedidos.dto';
 import { RequirePermiso } from '../auth/permiso.decorator';
 import { PERMISSIONS } from '../auth/permissions';
 import { CurrentUser, JwtUser } from '../auth/current-user.decorator';
+import {
+  ApiTags,
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiBody,
+  ApiCreatedResponse,
+  ApiBadRequestResponse,
+  ApiForbiddenResponse,
+} from '@nestjs/swagger';
 
+@ApiTags('pedidos')
+@ApiBearerAuth('access-token')
 @Controller('pedidos')
 export class PedidosController {
   constructor(private readonly pedidos: PedidosService) {}
@@ -75,8 +88,38 @@ export class PedidosController {
 
   @Post(':id/cobrar')
   @RequirePermiso(PERMISSIONS.ventas_crear)
+  @ApiOperation({ summary: 'Cobrar un pedido (división completa) en una sola llamada.' })
+  @ApiParam({ name: 'id', type: 'number', description: 'Id del pedido.' })
+  @ApiBody({ type: CobrarPedidoDto, required: true })
+  @ApiCreatedResponse({ description: 'Pedido cobrado (facturada / pagada_pendiente).' })
+  @ApiBadRequestResponse({ description: 'Debe abrir caja primero, o la suma de partes no coincide.' })
+  @ApiForbiddenResponse({ description: 'Pedido no abierto / superadmin bypass.' })
   cobrar(@Param('id', ParseIntPipe) id: number, @Body() body: CobrarPedidoDto) {
     return this.pedidos.cobrar(id, body.id_forma_pago, body.pagos);
+  }
+
+  /**
+   * Cobra UNA parte de un pedido dividido (pago incremental "parte a parte").
+   * Regla de negocio: la cuenta se cierra SOLO al pagar la última parte (cuando
+   * la suma de pagos == total); si quedan pendientes, el pedido sigue 'abierta'
+   * y es retomable. Cada parte cobrada genera movimiento de caja de inmediato.
+   */
+  @Post(':id/pagar')
+  @RequirePermiso(PERMISSIONS.ventas_crear)
+  @ApiOperation({
+    summary: 'Cobrar UNA parte de la cuenta (pago incremental parte a parte).',
+    description:
+      'Registra una parte pagada (genera movimiento de caja inmediato). Si queda pendiente, ' +
+      'el pedido se mantiene abierta (retomable: se ven pagos, total_pagado y pendiente). ' +
+      'Se cierra automáticamente con la última parte pagada (suma de pagos == total).',
+  })
+  @ApiParam({ name: 'id', type: 'number', description: 'Id del pedido.' })
+  @ApiBody({ type: PagoParteDto, required: true })
+  @ApiCreatedResponse({ description: 'Parte pagada; pedido actualizado (pagos, total_pagado, pendiente).' })
+  @ApiBadRequestResponse({ description: 'Debe abrir caja, o el monto supera lo pendiente.' })
+  @ApiForbiddenResponse({ description: 'Pedido no cobrable, o cuenta ya en cobro con la que se intenta agregar ítems.' })
+  pagar(@Param('id', ParseIntPipe) id: number, @Body() body: PagoParteDto) {
+    return this.pedidos.pagarParte(id, body);
   }
 
   @Post(':id/entregar')
