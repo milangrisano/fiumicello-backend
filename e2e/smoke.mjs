@@ -1132,6 +1132,25 @@ async function main() {
         check('Pagos: pagos_detalle con 2 medios reales', medios.length === 2, `medios=${JSON.stringify(medios)}`);
       }
 
+      // REGRESIÓN 0.18.19: cobro SIMPLE (id_forma_pago directo, sin dividir)
+      // debe registrar forma_pago_nombre en la venta. El frontend antes mandaba
+      // id_forma_pago=null siempre -> la venta quedaba sin medio (guion en Pago).
+      {
+        const crearSimple = await raw('POST', '/pedidos', { token: ADMIN, body: { escenario: 'mesa', numero_mesa: `SIMPMEDIO-${Date.now() % 100000}`, items: [{ id_producto: idProdP, cantidad: 1 }] } });
+        const pSimpleId = crearSimple.data?.id;
+        if (pSimpleId) {
+          const cobrarSimple = await raw('POST', `/pedidos/${pSimpleId}/cobrar`, { token: ADMIN, body: { id_forma_pago: fpP1 } });
+          check('Pagos: cobro simple con id_forma_pago → 201', cobrarSimple.status === 201, `status=${cobrarSimple.status}`);
+          const ventaSimp = psql(`SELECT id FROM ventas WHERE numero_mesa IN (SELECT numero_mesa FROM pedidos WHERE id=${pSimpleId});`);
+          if (ventaSimp) {
+            const medioSimp = psql(`SELECT COALESCE(forma_pago_nombre,'') FROM ventas WHERE id=${Number(ventaSimp)};`);
+            check('Pagos: venta del cobro simple guarda forma_pago_nombre', medioSimp.trim().length > 0, `medio=${JSON.stringify(medioSimp)}`);
+            psql(`DELETE FROM venta_items WHERE id_venta=${Number(ventaSimp)}; DELETE FROM ventas WHERE id=${Number(ventaSimp)};`);
+          }
+          psql(`DELETE FROM pedido_items WHERE id_pedido=${pSimpleId}; DELETE FROM pedidos WHERE id=${pSimpleId};`);
+        }
+      }
+
       // Limpieza: la venta + pagos + pedido de prueba.
       const ventaPId = Number(ventaP);
       if (ventaPId) { psql(`DELETE FROM venta_items WHERE id_venta=${ventaPId}; DELETE FROM ventas WHERE id=${ventaPId};`); }
