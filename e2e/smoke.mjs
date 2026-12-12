@@ -127,6 +127,23 @@ async function main() {
   console.log('\n── PÚBLICAS ──');
   const health = await raw('GET', '/health');
   check('GET /health → 200 ok', health.status === 200 && health.data?.status === 'ok', `status=${health.status}`);
+  // REGRESIÓN 0.18.18 (reforzada): ARRANQUE SANO del backend. Un build/arranque
+  // roto por error de inyección (UnknownDependenciesException en un módulo) o
+  // por runtime NO responde JSON del backend: nginx da 502 (HTML) o la versión
+  // llega vacía. Distinguimos un backend sano de un proxy/red caído.
+  const hv = health.data?.version;
+  check('Arranque sano: /health expone versión no vacía', typeof hv === 'string' && hv.trim().length > 0, `version=${JSON.stringify(hv)}`);
+  const fooBarranque = await raw('GET', '/health');
+  check('Arranque sano: /health responde consistente (2ª llamada 200)', fooBarranque.status === 200 && fooBarranque.data?.status === 'ok', `status=${fooBarranque.status}`);
+  // Si el backend no arrancó, nginx envuelve en HTML (502) y la versión es vacía.
+  // Verificamos que la respuesta NO parece un error de proxy (no JSON).
+  const rawHealthBody = await (async () => {
+    const r = await fetch('http://frontend/api/health').catch(() => ({ ok: false, status: 0 }));
+    const txt = r instanceof Response ? await r.text() : '';
+    return { status: r instanceof Response ? r.status : 0, text: txt };
+  })();
+  const esJsonBackend = /^\s*\{/.test(rawHealthBody.text) && /"status"\s*:\s*"ok"/.test(rawHealthBody.text);
+  check('Arranque sano: /health responde JSON del backend (no 502/HTML de nginx)', esJsonBackend, `http=${rawHealthBody.status} body=${rawHealthBody.text.slice(0, 60)}`);
   const carta = await raw('GET', '/carta');
   check('GET /carta → 200', carta.status === 200, `status=${carta.status}`);
 
