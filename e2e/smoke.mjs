@@ -1103,6 +1103,18 @@ async function main() {
       const filasP = psql(`SELECT count(*) FROM pagos_pedido WHERE id_pedido=${pedPId};`);
       check('Parte-a-parte: 2 pagos registrados', Number(filasP) === 2, `filas=${filasP}`);
 
+      // REGRESIÓN 0.18.18: GET /ventas/:id trae pagos_detalle (medio real de la
+      // venta, aunque el snapshot forma_pago_nombre exista o no) — alimenta la
+      // columna "Pago" de la vista Por comanda.
+      const ventaPIdNum = Number(ventaP);
+      if (ventaPIdNum) {
+        const det = await raw('GET', `/ventas/${ventaPIdNum}`, { token: ADMIN });
+        const pagosDet = det.data?.pagos_detalle;
+        check('Pagos: GET /ventas/:id trae pagos_detalle', det.status === 200 && Array.isArray(pagosDet) && pagosDet.length === 2, `status=${det.status} det=${JSON.stringify(pagosDet)}`);
+        const medios = (pagosDet || []).map((pp) => (pp?.medio ?? '')).filter(Boolean);
+        check('Pagos: pagos_detalle con 2 medios reales', medios.length === 2, `medios=${JSON.stringify(medios)}`);
+      }
+
       // Limpieza: la venta + pagos + pedido de prueba.
       const ventaPId = Number(ventaP);
       if (ventaPId) { psql(`DELETE FROM venta_items WHERE id_venta=${ventaPId}; DELETE FROM ventas WHERE id=${ventaPId};`); }

@@ -8,6 +8,7 @@ import { DataSource, Repository } from 'typeorm';
 import { Venta } from '../entities/venta.entity';
 import { VentaItem } from '../entities/venta-item.entity';
 import { FormaPago } from '../entities/forma-pago.entity';
+import { PagoPedido } from '../entities/pago-pedido.entity';
 import { ItemCarta } from '../entities/item-carta.entity';
 import { nowLocalISO } from '../common/date-utils';
 import { CorrelativoService } from '../common/correlativo.service';
@@ -34,6 +35,8 @@ export class VentasService {
     private readonly ventaItems: Repository<VentaItem>,
     @InjectRepository(FormaPago)
     private readonly formasPago: Repository<FormaPago>,
+    @InjectRepository(PagoPedido)
+    private readonly pagosPedido: Repository<PagoPedido>,
     private readonly dataSource: DataSource,
     private readonly correlativo: CorrelativoService,
   ) {}
@@ -164,9 +167,18 @@ export class VentasService {
       });
     }
     const items = await this.ventaItems.find();
+    const pagos = await this.pagosPedido.find();
     return rows.map((v) => ({
       ...v,
       items: items.filter((i) => i.id_venta === v.id),
+      // Medios de pago REALES de la venta (incluida división de cuenta), desde
+      // pagos_pedido. Si no hay, cae al snapshot forma_pago_nombre de la venta.
+      pagos_detalle: pagos
+        .filter((p) => p.id_venta === v.id)
+        .map((p) => ({
+          medio: p.forma_pago_nombre || null,
+          monto: Number(p.monto ?? 0),
+        })),
     }));
   }
 
@@ -174,7 +186,15 @@ export class VentasService {
     const v = await this.ventas.findOneBy({ id });
     if (!v) throw new NotFoundException('Venta no encontrada.');
     const items = await this.ventaItems.find({ where: { id_venta: id } });
-    return { ...v, items };
+    const pagos = await this.pagosPedido.find({ where: { id_venta: id } });
+    return {
+      ...v,
+      items,
+      pagos_detalle: pagos.map((p) => ({
+        medio: p.forma_pago_nombre || null,
+        monto: Number(p.monto ?? 0),
+      })),
+    };
   }
 
   /** Anula una venta: conserva el registro pero lo excluye de los totales,
