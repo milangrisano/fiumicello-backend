@@ -5,7 +5,7 @@ Mapa de qué verifica `smoke.mjs` hoy. **Este archivo debe reflejar SIEMPRE el
 checks (Regla de ORO). Si ves "falta X" aquí y la suite ya lo cubre, es un
 error de desactualización: corregirlo.
 
-**Estado actual: 349 checks** (última corrida: 349/349 ✅).
+**Estado actual: 355 checks** (última corrida: 355/355 ✅).
 
 La suite golpea el stack real `:test` por nginx (http://frontend/api →
 backend), crea usuarios/ventas/pedidos temporales y los limpia al final. Sin
@@ -85,6 +85,7 @@ Exit 0 = todo pasa. Exit 1 = fallos (los lista).
 | **PAGOS EN VENTAS (REGRESIÓN 0.18.18)** | GET /ventas/:id trae `pagos_detalle` (medios REALES desde pagos_pedido, incl. división — alimenta la columna "Pago" de la vista Por comanda); 2 medios con monto en venta dividida |
 | **ARRAQUE SANO DEL BACKEND (REGRESIÓN 0.18.18, reforzada)** | Un build/arranque roto (UnknownDependenciesException en un módulo, runtime) NO responde JSON del backend: nginx da 502/HTML o versión vacía. Checks: /health expone versión no vacía; 2ª llamada consistente 200; respuesta es JSON del backend (no 502/HTML de nginx) |
 | **COBRO SIMPLE CON MEDIO (REGRESIÓN 0.18.19)** | El cobro simple (id_forma_pago directo, sin dividir) debe registrar forma_pago_nombre en la venta — antes el frontend mandaba id_forma_pago=null siempre → la venta quedaba sin medio (guion en la columna Pago de Por comanda). Check: cobro simple → 201 + venta guarda el medio |
+| **ZONA HORARIA EN RESUMENES (fix de la PRUEBA 0.18.19)** | El contable filtra por America/Bogota (UTC-5), no UTC. El runner calculaba fechaHoy con `toISOString().slice(0,10)` (UTC): pasada la medianoche UTC la venta se fechaba en Bogotá con fecha anterior y el rango consultado quedaba vacío → 4 fallos falsos (ventas_por_medio=[], ventas_detalle=[]). Fix: fechaHoy con Intl.DateTimeFormat timeZone America/Bogota (mismo patrón de date-utils.ts). Siempre calcular la fecha del período en la ZONA DEL BACKEND, no UTC |
 | ENTREGAR | crear para_llevar, cobrar, entregar → 201, estado final entregada; entregar YA entregado → 403 (REGRESIÓN 0.18.7) |
 
 ### ✅ RESUMENES / GASTOS / ROLES / CARTA ADMIN (Fase 4 + NEGOCIO C)

@@ -1207,7 +1207,11 @@ async function main() {
   console.log('\n── RESUMEN CONTABLE EXPRESA EL MEDIO DE PAGO ──');
   {
     // Crear una comanda y cobrarla con 2 medios (división) en el período de hoy.
-    const fechaHoy = new Date().toISOString().slice(0, 10);
+    // OJO zona horaria: el backend filtra por America/Bogota (UTC-5), NO UTC.
+    // new Date().toISOString() da la fecha UTC -> pasada la medianoche UTC la
+    // venta se fechó ayer en Bogotá y el rango pedido (hoy UTC) queda vacío.
+    const partesBog = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).split('-');
+    const fechaHoy = `${partesBog[0]}-${partesBog[1]}-${partesBog[2]}`;
     const cartaM = await raw('GET', '/carta', { token: ADMIN });
     let idProdM = 1;
     if (cartaM.status === 200 && cartaM.data?.categorias) {
