@@ -6,6 +6,7 @@ import { MovimientoCaja } from '../entities/movimiento-caja.entity';
 import { Venta } from '../entities/venta.entity';
 import { PagoPedido } from '../entities/pago-pedido.entity';
 import { Pedido } from '../entities/pedido.entity';
+import { Factura } from '../entities/factura.entity';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { nowLocalISO, hoyLocal, nowLocalDate } from '../common/date-utils';
 
@@ -17,6 +18,8 @@ export interface ArqueoResult {
   propinaEfectivo: number;
   egresos: number;
   ingresos: number;
+  comprasDelDia: { fuente: string; nombre: string; detalle: string | null; monto: number }[];
+  totalCompras: number;
   efectivoTeorico: number;
   efectivoFisico: number | null;
   faltante: number;   // >0 => NO se puede cerrar
@@ -32,6 +35,7 @@ export class TurnosCajaService {
     @InjectRepository(Venta) private ventas: Repository<Venta>,
     @InjectRepository(PagoPedido) private pagosPedido: Repository<PagoPedido>,
     @InjectRepository(Pedido) private pedidos: Repository<Pedido>,
+    @InjectRepository(Factura) private facturas: Repository<Factura>,
     private readonly realtime: RealtimeGateway,
   ) {}
 
@@ -110,11 +114,37 @@ export class TurnosCajaService {
     const movs = await this.movs.find({ where: { id_turno: t.id } });
     let egresos = 0;
     let ingresos = 0;
+    const movsEgreso = movs.filter((m) => m.tipo === 'egreso');
+    const movsIngreso = movs.filter((m) => m.tipo === 'ingreso');
     for (const m of movs) {
       const monto = Number(m.monto ?? 0);
       if (m.tipo === 'egreso') egresos += monto;
       else if (m.tipo === 'ingreso') ingresos += monto;
     }
+
+    // Compras del día: el día calendario del turno (regla 2026-12-16: las 24h
+    // del día calendario son hábiles para las compras de ese turno, sin importar
+    // la hora del cierre). Incluye facturas de compra (proveedor) del día + los
+    // egresos de caja del turno (concepto).
+    const diaTurno = (t.fecha || '').slice(0, 10);
+    const facturasDia = await this.facturas.find({
+      where: { fecha: diaTurno as any },
+    });
+    const comprasDelDia = [
+      ...facturasDia.map((f) => ({
+        fuente: 'factura',
+        nombre: f.proveedor || f.numero_factura || 'Compra',
+        detalle: f.numero_factura || null,
+        monto: Number(f.total_con_impuestos ?? 0),
+      })),
+      ...movsEgreso.map((m) => ({
+        fuente: 'egreso',
+        nombre: m.concepto || 'Egreso',
+        detalle: null,
+        monto: Number(m.monto ?? 0),
+      })),
+    ].sort((a, b) => b.monto - a.monto);
+    const totalCompras = comprasDelDia.reduce((s, c) => s + c.monto, 0);
 
     const efectivoInicial = Number(t.efectivo_inicial ?? 0);
     const propinaEfectivo = Number(t.propina_efectivo ?? 0);
@@ -138,6 +168,8 @@ export class TurnosCajaService {
       propinaEfectivo,
       egresos,
       ingresos,
+      comprasDelDia,
+      totalCompras,
       efectivoTeorico,
       efectivoFisico,
       faltante,

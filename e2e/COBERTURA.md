@@ -5,7 +5,7 @@ Mapa de qué verifica `smoke.mjs` hoy. **Este archivo debe reflejar SIEMPRE el
 checks (Regla de ORO). Si ves "falta X" aquí y la suite ya lo cubre, es un
 error de desactualización: corregirlo.
 
-**Estado actual: 360 checks** (última corrida: 360/360 ✅).
+**Estado actual: 364 checks** (última corrida: 364/364 ✅).
 
 La suite golpea el stack real `:test` por nginx (http://frontend/api →
 backend), crea usuarios/ventas/pedidos temporales y los limpia al final. Sin
@@ -87,6 +87,7 @@ Exit 0 = todo pasa. Exit 1 = fallos (los lista).
 | **COBRO SIMPLE CON MEDIO (REGRESIÓN 0.18.19)** | El cobro simple (id_forma_pago directo, sin dividir) debe registrar forma_pago_nombre en la venta — antes el frontend mandaba id_forma_pago=null siempre → la venta quedaba sin medio (guion en la columna Pago de Por comanda). Check: cobro simple → 201 + venta guarda el medio |
 | **ZONA HORARIA EN RESUMENES (fix de la PRUEBA 0.18.19)** | El contable filtra por America/Bogota (UTC-5), no UTC. El runner calculaba fechaHoy con `toISOString().slice(0,10)` (UTC): pasada la medianoche UTC la venta se fechaba en Bogotá con fecha anterior y el rango consultado quedaba vacío → 4 fallos falsos (ventas_por_medio=[], ventas_detalle=[]). Fix: fechaHoy con Intl.DateTimeFormat timeZone America/Bogota (mismo patrón de date-utils.ts). Siempre calcular la fecha del período en la ZONA DEL BACKEND, no UTC |
 | **COCINA LIMPIA AL ABRIR TURNO NUEVO (REGRESIÓN 0.18.21)** | Decisión Enrique: un turno nuevo no debe mostrar comandas del turno anterior. En `TurnosCajaService.abrir()` se marcan `retirada` (fuera de la cola cocina) todas las comandas en estados activos (recibida/preparando/lista); persisten en BD (no afecta venta ni caja). Checks: pedido creado queda `recibida` → abrir turno → queda `retirada`. Requiere cajero temporal con permiso caja:abrir |
+| **COMPRAS DEL DÍA EN CIERRE DE TURNO (REGRESIÓN 0.18.22)** | Regla Enrique: las 24h del día calendario son hábiles para las compras de ese turno (sin importar la hora del cierre). El arqueo (`GET /caja/:id/arqueo`) debe incluir `comprasDelDia` (facturas de compra del día calendario del turno: proveedor + egreso de caja del turno: concepto, cada uno con monto) y `totalCompras`. Checks: arqueo trae comprasDelDia array + totalCompras; incluye los egresos del turno; totalCompras = suma de comprasDelDia |
 | ENTREGAR | crear para_llevar, cobrar, entregar → 201, estado final entregada; entregar YA entregado → 403 (REGRESIÓN 0.18.7) |
 
 ### ✅ RESUMENES / GASTOS / ROLES / CARTA ADMIN (Fase 4 + NEGOCIO C)

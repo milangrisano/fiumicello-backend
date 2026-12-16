@@ -668,6 +668,18 @@ async function main() {
     check('arqueo incluye puedeCerrar', arqueo.data?.puedeCerrar !== undefined, `puedeCerrar=${arqueo.data?.puedeCerrar}`);
     const aTorno = psql(`SELECT estado FROM turnos_caja WHERE id=${turnoAbiertoId};`);
     check('turno sigue abierto', aTorno === 'abierto', `estado=${aTorno}`);
+    // REGRESIÓN 0.18.22: el cierre de turno debe incluir las compras del día
+    // (facturas de compra del día calendario del turno + egresos de caja).
+    const compras22 = arqueo.data?.comprasDelDia;
+    check('REGRESIÓN 0.18.22: arqueo trae comprasDelDia (array)', Array.isArray(compras22), `compras=${JSON.stringify(compras22)}`);
+    check('REGRESIÓN 0.18.22: arqueo trae totalCompras', arqueo.data?.totalCompras !== undefined, `total=${arqueo.data?.totalCompras}`);
+    // El egreso de la FASE 3B (PRUEBA EGRESO) debe estar en comprasDelDia.
+    const tieneEgreso = Array.isArray(compras22) && compras22.some((c) => c?.fuente === 'egreso' && (String(c?.nombre) === 'PRUEBA EGRESO' || c?.monto > 0));
+    check('REGRESIÓN 0.18.22: compras incluye egresos de caja del turno', tieneEgreso, `compras=${JSON.stringify(compras22)}`);
+    if (Array.isArray(compras22) && compras22.length > 0) {
+      const sumaComp = compras22.reduce((s, c) => s + Number(c?.monto || 0), 0);
+      check('REGRESIÓN 0.18.22: totalCompras = suma de comprasDelDia', Math.abs(sumaComp - Number(arqueo.data?.totalCompras || 0)) <= 0.01, `suma=${sumaComp} total=${arqueo.data?.totalCompras}`);
+    }
   }
 
   // ============ FASE 3D: CREAR PEDIDO ============
