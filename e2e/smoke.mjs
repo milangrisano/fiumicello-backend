@@ -1162,6 +1162,47 @@ async function main() {
   }
   // ==== FIN REGRESIÓN 0.18.16 ====
 
+  // ==== REGRESIÓN 0.18.21: LA COCINA SE LIMPIA AL ABRIR UN TURNO NUEVO ====
+  // Decisión Enrique 2026-12-16: un turno nuevo no debe mostrar comandas del
+  // turno anterior. Al ABRIR /caja/abrir, el service marca 'retirada' (fuera de
+  // la cola de cocina) todas las comandas en los estados activos ('recibida',
+  // 'preparando', 'lista'). Verificar: crear pedido → queda 'recibida'; abrir
+  // turno con un cajero temporal → el pedido queda 'retirada'.
+  console.log('\n── COCINA LIMPIA AL ABRIR TURNO NUEVO ──');
+  {
+    const tsCK = Date.now();
+    const cajeroEm = `smoke_cajero_${tsCK}@test.local`;
+    const cajeroPw = 'CajeroTest!123';
+    await crearUsuario(cajeroEm, cajeroPw, 'admin');
+    const loginCajero = await loginConBackoff(cajeroEm, cajeroPw);
+    const caTok = loginCajero.data?.access_token;
+    check('Cocina limpia: cajero temporal logueado', loginCajero.status === 200 && !!caTok, `status=${loginCajero.status}`);
+    const cartaCK = await raw('GET', '/carta', { token: ADMIN });
+    let idProdCK = 1;
+    if (cartaCK.status === 200 && cartaCK.data?.categorias) {
+      const todosCK = [];
+      for (const c of cartaCK.data.categorias) { if (Array.isArray(c.items)) todosCK.push(...c.items); }
+      if (todosCK.length) idProdCK = todosCK[0].id || 1;
+    }
+    const crearCK = await raw('POST', '/pedidos', { token: ADMIN, body: { escenario: 'para_llevar', cliente_nombre: `CK-${tsCK}`, items: [{ id_producto: idProdCK, cantidad: 1 }] } });
+    const pedCK = crearCK.data?.id;
+    check('Cocina limpia: pedido creado', !!pedCK, `id=${pedCK}`);
+    if (pedCK) {
+      const ecIni = psql(`SELECT estado_cocina FROM pedidos WHERE id=${pedCK};`);
+      check('Cocina limpia: pedido queda en recibida', String(ecIni).trim() === 'recibida', `ec=${ecIni}`);
+      const abrirCK = await raw('POST', '/caja/abrir', { token: caTok, body: { efectivo_inicial: 1000 } });
+      check('Cocina limpia: abrir turno nuevo → 201', abrirCK.status === 201, `status=${abrirCK.status}`);
+      const turnoCK = abrirCK.data?.id;
+      const ecFin = psql(`SELECT estado_cocina FROM pedidos WHERE id=${pedCK};`);
+      check('Cocina limpia: pedido marcado retirada tras abrir turno', String(ecFin).trim() === 'retirada', `ec=${ecFin}`);
+      // Limpieza del pedido y turno de prueba.
+      psql(`DELETE FROM pedido_items WHERE id_pedido=${pedCK}; DELETE FROM pedidos WHERE id=${pedCK};`);
+      if (turnoCK) psql(`DELETE FROM movimientos_caja WHERE id_turno=${turnoCK}; DELETE FROM turnos_caja WHERE id=${turnoCK};`);
+    }
+    try { psql(`DELETE FROM usuarios WHERE email='${cajeroEm}';`); } catch {}
+  }
+  // ==== FIN REGRESIÓN 0.18.21 ====
+
   // ==== REGRESIÓN 0.18.12: CONSOLIDACIÓN DE INFORMACIÓN EN DUPLICADOS ====
   // Regla (Enrique): la consolidación NUNCA degrada información — el archivo se
   // decide por resolución (esMejor) y el REGISTRO por nº de ítems (paralelo).

@@ -5,6 +5,7 @@ import { TurnoCaja } from '../entities/turno-caja.entity';
 import { MovimientoCaja } from '../entities/movimiento-caja.entity';
 import { Venta } from '../entities/venta.entity';
 import { PagoPedido } from '../entities/pago-pedido.entity';
+import { Pedido } from '../entities/pedido.entity';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { nowLocalISO, hoyLocal, nowLocalDate } from '../common/date-utils';
 
@@ -30,6 +31,7 @@ export class TurnosCajaService {
     @InjectRepository(MovimientoCaja) private movs: Repository<MovimientoCaja>,
     @InjectRepository(Venta) private ventas: Repository<Venta>,
     @InjectRepository(PagoPedido) private pagosPedido: Repository<PagoPedido>,
+    @InjectRepository(Pedido) private pedidos: Repository<Pedido>,
     private readonly realtime: RealtimeGateway,
   ) {}
 
@@ -58,6 +60,20 @@ export class TurnosCajaService {
       efectivo_inicial: efectivoInicial,
     });
     const guardado = await this.turnos.save(t);
+    // Al abrir un turno nuevo, la pestaña de cocina debe empezar vacía: las
+    // comandas del turno previo que quedaron en los estados activos de cocina
+    // (en espera / preparando / listos) se marcan 'retirada' (desaparecen de
+    // la cola). Persisten en BD: no afecta venta ni caja, solo la vista cocina.
+    // (Decisión Enrique 2026-12-16: un turno nuevo no debe mostrar comandas de
+    // turnos anteriores.)
+    const activasCocina = await this.pedidos.find({
+      where: [{ estado_cocina: 'recibida' }, { estado_cocina: 'preparando' }, { estado_cocina: 'lista' }],
+    });
+    if (activasCocina.length > 0) {
+      for (const p of activasCocina) p.estado_cocina = 'retirada';
+      await this.pedidos.save(activasCocina);
+      this.realtime.emitCocinaEstado({ limpiado: true });
+    }
     this.realtime.emitTurnoAbierto({ id: guardado.id, id_cajero: guardado.id_cajero });
     return guardado;
   }
